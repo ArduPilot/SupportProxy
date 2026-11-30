@@ -1,11 +1,10 @@
 """Browser playback page.
 
 Serves a player per configured video slot, with a short-lived token so
-the viewer password never appears in a URL. The page is honest about
-what a browser can actually decode: of the streams this proxy carries,
-H.264 plays and HEVC generally does not, so an unplayable stream gets
-an explanation and a copyable ffplay/VLC command rather than a broken
-<video> element.
+the viewer password never appears in a URL. H.264 plays natively; HEVC
+plays natively where the browser's MSE supports it and otherwise in a
+software decoder (static/hevc-*.js). A copyable ffplay/VLC command is
+always offered for playing outside the browser.
 """
 from flask import (Blueprint, Response, abort, current_app, jsonify,
                    make_response, render_template, request, url_for)
@@ -23,20 +22,6 @@ from . import anon_limit, videotoken, connections
 import conntdb_lib
 
 bp = Blueprint('video', __name__, url_prefix='/video')
-
-# stream_type values, as they appear in a PMT. Keep in sync with
-# videots.h -- these decide what the page offers.
-STREAM_NAMES = {
-    0x02: 'MPEG-2',
-    0x1B: 'H.264',
-    0x24: 'HEVC',
-}
-
-# What a browser's Media Source Extensions can actually play. HEVC is
-# excluded deliberately: mpegts.js can demux it, but MSE support is
-# absent on most desktops, so offering a player would just show a black
-# rectangle.
-BROWSER_PLAYABLE = (0x1B,)
 
 
 def _viewer_host():
@@ -171,8 +156,6 @@ def index():
         slots=slots,
         host=host,
         enabled=ke.video_enabled(),
-        browser_playable=BROWSER_PLAYABLE,
-        stream_names=STREAM_NAMES,
         # Carries ?port2= so an admin watching someone else's stream
         # keeps refreshing tokens for *that* entry, not their own.
         token_url=url_for('video.token', port2=port2),

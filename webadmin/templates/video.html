@@ -44,9 +44,8 @@ to appear.</p>
 
     <div class="video-status" id="status{{ s.number }}">Connecting&hellip;</div>
 
-    {# The fallback is not an error path: HEVC simply cannot be played
-       by most browsers, and a copyable command is more use than a
-       black rectangle. #}
+    {# Outside the browser: lower latency, any codec, and for a
+       browser that can play neither natively nor in software. #}
     {# The flags are not optional decoration. ffplay's default probe is
        analyzeduration=5s, and it spends all of it before showing
        anything -- measured as ~6.6s behind live, against ~0.9s with
@@ -93,8 +92,12 @@ to appear.</p>
   </div>
 {% endfor %}
 
-<script src="{{ url_for('static', filename='vendor/mpegts.js/mpegts.js') }}"></script>
-<script src="{{ url_for('static', filename='video-share.js') }}"></script>
+<script src="{{ static_v('vendor/mpegts.js/mpegts.js') }}"></script>
+<script src="{{ static_v('hevc-player.js') }}"
+        data-worker="{{ static_v('hevc-worker.js') }}"
+        data-glue="{{ static_v('vendor/hevc/hevc-codec.js') }}"
+        data-wasm="{{ static_v('vendor/hevc/hevc-codec.wasm.gz') }}"></script>
+<script src="{{ static_v('video-share.js') }}"></script>
 <script>
 (function () {
   var slots = [
@@ -106,22 +109,45 @@ to appear.</p>
   var host = {{ host|tojson }};
   var scheme = (window.location.protocol === 'https:') ? 'wss' : 'ws';
   var tokenUrl = {{ token_url|tojson }};
+  var mseOk = !!window.mpegts && mpegts.isSupported();
+  var swOk = !!window.HevcSoftware && HevcSoftware.supported();
 
   slots.forEach(function (s) {
     var video = document.getElementById('player' + s.n);
     var status = document.getElementById('status' + s.n);
     var player = null;
     var retryMs = 1000;
-    var pending = false;
-    var codecFailed = false;
+    var timer = null;
+    // Bumped by every connect; a callback from an older attempt is ignored.
+    var gen = 0;
     var lastCodec = '';
-    // Consecutive media errors with no successful playback between
-    // them. Reset by MEDIA_INFO, so a stream that plays and later
-    // hiccups keeps its full retry budget.
+    // Consecutive media errors with no successful playback between them.
     var mediaErrors = 0;
     var firstToken = s.token;
+    // 'native' (mpegts.js + MSE) or 'software' (HEVC WASM worker)
+    var mode = mseOk ? 'native' : 'software';
+    // Switches away from a mode that never played; bounds flapping. A
+    // mode that played and then fails means the publisher's codec changed.
+    var flips = 0;
+    var modePlayed = false;
+    var steady = null;
+    var ticks = 0;      // frames or timeupdates: proof of continued progress
+    var slow = false;
+    var userPaused = false;
+    var engine = swOk ? HevcSoftware.attach(video, {
+      userPaused: function () { return userPaused; }
+    }) : null;
 
     function say(msg) { status.textContent = msg; }
+
+    // Ignore teardown pauses until playback starts again.
+    var teardownPause = false;
+    function quiet() { teardownPause = true; }
+    video.addEventListener('pause', function () {
+      if (teardownPause || video.ended || video.error) { return; }
+      userPaused = true;
+    });
+    video.addEventListener('play', function () { teardownPause = false; userPaused = false; });
 
     /*
       The decoder's own verdict. mpegts.js only ever reports the
@@ -143,13 +169,51 @@ to appear.</p>
                       video.error && video.error.code,
                       video.error && video.error.message);
       } catch (e) { /* console may be absent */ }
+      // A decode or format error with no matching mpegts.js error: like
+      // other media errors it may be a glitch, so it retries a few times.
+      var code = video.error && video.error.code;
+      if (mode === 'native' && player && (code === 3 || code === 4)) {
+        if (countMediaError() >= 3) {
+          nativeFailed(mediaErrorText());
+        } else {
+          say('Media error (' + mediaErrorText() + ') — retrying…');
+          schedule();
+        }
+      }
     });
 
     function describe() {
+      if (mode !== 'native') { return; }
       var size = video.videoWidth
           ? video.videoWidth + '×' + video.videoHeight : '';
       say(('Playing ' + (lastCodec ? lastCodec + ' ' : '') + size).trim());
     }
+
+    // One glitch can raise both an element error and an mpegts.js error;
+    // count it once.
+    var lastMediaError = -1e9;
+    function countMediaError() {
+      var now = performance.now();
+      if (now - lastMediaError > 1000) { mediaErrors++; }
+      lastMediaError = now;
+      return mediaErrors;
+    }
+
+    // Playback that keeps going, on this attempt, resets the flap guard.
+    function progressed() {
+      retryMs = 1000;
+      attempt = 0;
+      mediaErrors = 0;
+      modePlayed = true;
+      if (!steady) {
+        var my = gen, mark = ticks;
+        steady = setTimeout(function () {
+          steady = null;
+          if (my === gen && ticks - mark >= 40) { flips = 0; }
+        }, 20000);
+      }
+    }
+    video.addEventListener('timeupdate', function () { if (mode === 'native') { ticks++; } });
 
     /*
       Progress is taken from the element, not from mpegts.js.
@@ -158,19 +222,13 @@ to appear.</p>
       hasAudio to be exactly true or false. It initialises to null and is
       only set when audio metadata arrives, so a video-only stream --
       which is what the backend produces by default, with -an -- leaves
-      it null and the event never fires at all. That left the status on
-      its initial text, and, because the media-error counter was reset
-      only there, let three transient errors over the life of a page
-      latch a stream that was playing perfectly well.
-
-      "playing" is the honest signal anyway: it means frames are being
-      presented, where MEDIA_INFO only ever meant metadata parsed.
+      it null and the event never fires at all. "playing" is the honest
+      signal anyway: it means frames are being presented.
      */
     video.addEventListener('loadedmetadata', describe);
     video.addEventListener('playing', function () {
-      retryMs = 1000;
-      attempt = 0;
-      mediaErrors = 0;
+      if (mode !== 'native') { return; }
+      progressed();
       describe();
     });
 
@@ -179,7 +237,8 @@ to appear.</p>
       render and reusing it means every reconnect after the first minute
       is refused, which presents as "it only works if I reload".
      */
-    function tokenFor(cb) {
+    function tokenFor(cb, fresh) {
+      if (fresh) { firstToken = null; }
       if (firstToken) {
         var t = firstToken;
         firstToken = null;
@@ -192,18 +251,11 @@ to appear.</p>
         .catch(function () { cb(null); });
     }
 
-    /*
-      Full teardown, then a brand-new <video>.
+    function socketUrl(tok) {
+      return scheme + '://' + host + ':' + s.port + '/v' + s.n +
+             '?t=' + encodeURIComponent(tok);
+    }
 
-      mpegts.js needs pause -> unload -> detachMediaElement -> destroy.
-      Skipping detachMediaElement leaves the element bound to the old,
-      already-ended MediaSource, and the next player cannot attach a
-      fresh one -- the reconnect then does nothing at all until the page
-      is reloaded, which is exactly the reported symptom.
-
-      Replacing the element as well costs nothing and makes that whole
-      class of stale-binding bug impossible.
-     */
     /*
       Tear down the player, and ONLY the player.
 
@@ -222,44 +274,166 @@ to appear.</p>
       if (!player) {
         return;
       }
-      try { player.pause(); } catch (e) { /* not playing */ }
-      try { player.unload(); } catch (e) { /* not loaded */ }
-      try { player.detachMediaElement(); } catch (e) { /* not attached */ }
-      try { player.destroy(); } catch (e) { /* already gone */ }
+      var p = player;
       player = null;
+      quiet();
+      try { p.pause(); } catch (e) { /* not playing */ }
+      try { p.unload(); } catch (e) { /* not loaded */ }
+      try { p.detachMediaElement(); } catch (e) { /* not attached */ }
+      try { p.destroy(); } catch (e) { /* already gone */ }
     }
 
     var attempt = 0;
 
     function schedule() {
-      // One disconnect can raise several events; without this each
-      // would start its own player and they would race.
-      if (pending || codecFailed) { return; }
-      pending = true;
+      // One disconnect can raise several events; only one retry is queued.
+      if (timer) { return; }
       attempt++;
       var wait = retryMs;
       // Capped low on purpose. A retry costs one WebSocket attempt, and
       // the thing being waited for is usually a publisher being
       // restarted by hand -- a 15s ceiling makes that look dead.
       retryMs = Math.min(retryMs * 2, 5000);
-      setTimeout(function () { pending = false; connect(); }, wait);
+      timer = setTimeout(function () { timer = null; connect(); }, wait);
+    }
+
+    // Neither path can play it for now; the publisher may change, so start
+    // again slowly, from native playback, rather than giving up for good.
+    function slowRetry(msg) {
+      gen++;
+      clearTimeout(timer);
+      teardown();
+      if (engine) { engine.stopWorker(); }
+      say(msg + ' Retrying every 30 s.');
+      timer = setTimeout(function () {
+        timer = null;
+        flips = 0;
+        if (mseOk && mode !== 'native') {
+          if (engine) { quiet(); engine.detach(); }
+          mode = 'native';
+        }
+        connect();
+      }, 30000);
+    }
+
+    var lastSwitch = 0;
+
+    function switchMode(to) {
+      if (to === 'software' && !engine) { return false; }
+      if (to === 'native' && !mseOk) { return false; }
+      // the budget recovers after a quiet minute
+      if (performance.now() - lastSwitch > 60000) { flips = 0; }
+      if (!modePlayed && ++flips > 3) { return false; }
+      lastSwitch = performance.now();
+      modePlayed = false;
+      mode = to;
+      if (to === 'native' && engine) { quiet(); engine.detach(); }
+      clearTimeout(timer);
+      timer = null;
+      connect();
+      return true;
     }
 
     function connect() {
-      if (codecFailed) { return; }
+      gen++;
+      clearTimeout(steady);
+      steady = null;
+      var my = gen;
       teardown();
+      if (mode === 'software') {
+        startSoftware();
+        return;
+      }
       tokenFor(function (tok) {
+        if (my !== gen) { return; }
         if (!tok) {
-          say('Could not get a viewer token \u2014 retrying\u2026');
+          say('Could not get a viewer token — retrying…');
           schedule();
           return;
         }
-        start(scheme + '://' + host + ':' + s.port + '/v' + s.n +
-              '?t=' + encodeURIComponent(tok));
+        startNative(socketUrl(tok), my);
       });
     }
 
-    function start(url) {
+    function startSoftware() {
+      var shown = false;
+      slow = false;
+      var waitKey = null;
+      say('Connecting… (software HEVC decoder)');
+      engine.connect(function (cb) {
+        // fresh: the token rendered with the page may have expired
+        // while the decoder downloaded
+        tokenFor(function (tok) { cb(tok && socketUrl(tok)); }, true);
+      }, {
+        receiving: function () {
+          say('Receiving HEVC — waiting for a keyframe…');
+          clearTimeout(waitKey);
+          waitKey = setTimeout(function () {
+            if (!shown) {
+              say('Receiving HEVC, but no decodable keyframe yet. The ' +
+                  'publisher must send VPS/SPS/PPS before each keyframe.');
+            }
+          }, 10000);
+        },
+        frame: function (w, h) {
+          ticks++;
+          if (!shown) {
+            shown = true;
+            clearTimeout(waitKey);
+            progressed();
+          }
+          // decoded frames arrive even while the element is paused
+          if (video.paused) {
+            say(userPaused ? 'Paused' : 'Ready — press play.');
+            return;
+          }
+          say('Playing HEVC ' + w + '×' + h + ' (software decoder)' +
+              (slow ? ' — falling behind live, skipping ahead' : ''));
+        },
+        slow: function (on) { slow = on; },
+        ended: function () {
+          clearTimeout(waitKey);
+          say('Stream ended — waiting for a publisher…');
+          schedule();
+        },
+        error: function (msg, native, fatal) {
+          clearTimeout(waitKey);
+          try { console.error('[video] slot ' + s.n + ' software decoder:', msg); } catch (e) { /* no console */ }
+          if (native) {
+            // Not HEVC: native playback is the right path for it.
+            if (!mseOk) {
+              // nothing else here can play it; it may come back as HEVC
+              say('This browser can only play HEVC streams, and this one is ' +
+                  'not. Use the command below; retrying every 30 s.');
+              timer = setTimeout(function () { timer = null; connect(); }, 30000);
+              return;
+            }
+            if (!switchMode('native')) {
+              slowRetry('This browser cannot play this stream (' + msg + '). ' +
+                        'Use the command below.');
+            }
+            return;
+          }
+          if (fatal) {
+            slowRetry('This browser cannot run the software HEVC decoder (' +
+                      msg + '). Use the command below.');
+            return;
+          }
+          say('Waiting for a publisher… (attempt ' + (attempt + 1) + ')');
+          schedule();
+        }
+      });
+    }
+
+    // Native playback cannot decode this stream: try software, which
+    // reports back if the stream is not HEVC.
+    function nativeFailed(why) {
+      if (switchMode('software')) { return; }
+      slowRetry('This browser cannot play ' + (lastCodec || 'this stream') +
+                ' — ' + why + '. Use the command below.');
+    }
+
+    function startNative(url, my) {
       player = mpegts.createPlayer(
         { type: 'mpegts', isLive: true, url: url },
         { enableWorker: true, liveBufferLatencyChasing: true });
@@ -269,10 +443,12 @@ to appear.</p>
       // LOADING_COMPLETE, so listening only for ERROR misses the one
       // case this reconnect exists for.
       player.on(mpegts.Events.LOADING_COMPLETE, function () {
-        say('Stream ended \u2014 waiting for a publisher\u2026');
+        if (my !== gen) { return; }
+        say('Stream ended — waiting for a publisher…');
         schedule();
       });
       player.on(mpegts.Events.ERROR, function (type, detail, info) {
+        if (my !== gen) { return; }
         // Keep the real error where it can be read; the status line has
         // room for one line and this is what a diagnosis needs.
         try {
@@ -281,32 +457,23 @@ to appear.</p>
                         '| element:', mediaErrorText());
         } catch (e) { /* console may be absent */ }
 
-        /*
-          An unsupported codec or container is permanent outright. Other
-          media errors may be transient -- Chrome raises them far more
-          readily than Firefox -- so they retry, but only a bounded
-          number of times: a stream this browser simply cannot play
-          errors again every time, and retrying for ever is a flashing
-          loop rather than an answer.
-         */
-        var permanent =
-            (detail === mpegts.ErrorDetails.MEDIA_CODEC_UNSUPPORTED
-             || detail === mpegts.ErrorDetails.MEDIA_FORMAT_UNSUPPORTED);
-        if (type === mpegts.ErrorTypes.MEDIA_ERROR) {
-          mediaErrors++;
-          if (permanent || mediaErrors >= 3) {
-            codecFailed = true;
-            var why = mediaErrorText();
-            say('This browser cannot play ' + (lastCodec || 'this stream') +
-                ' \u2014 ' + (why || detail) + '. If it is HEVC that is ' +
-                'expected \u2014 use the command below.');
-            return;
-          }
-          say('Media error (' + detail + ') \u2014 retrying\u2026');
+        if (type !== mpegts.ErrorTypes.MEDIA_ERROR) {
+          say('Waiting for a publisher… (attempt ' + (attempt + 1) + ')');
           schedule();
           return;
         }
-        say('Waiting for a publisher\u2026 (attempt ' + (attempt + 1) + ')');
+        // A codec this browser cannot decode is rejected outright (typically
+        // HEVC); other media errors may be glitches and retry a few times.
+        var unsupported =
+            detail === mpegts.ErrorDetails.MEDIA_CODEC_UNSUPPORTED
+            || detail === mpegts.ErrorDetails.MEDIA_FORMAT_UNSUPPORTED
+            || (detail === mpegts.ErrorDetails.MEDIA_MSE_ERROR && info &&
+                (info.code === 9 || /not ?supported/i.test(info.msg || '')));
+        if (countMediaError() >= 3 || unsupported) {
+          nativeFailed(mediaErrorText() || (info && info.msg) || detail);
+          return;
+        }
+        say('Media error (' + detail + ') — retrying…');
         schedule();
       });
       /*
@@ -314,6 +481,7 @@ to appear.</p>
         the element listeners for why this cannot be relied on.
        */
       player.on(mpegts.Events.MEDIA_INFO, function (info) {
+        if (my !== gen) { return; }
         lastCodec = info.videoCodec || '';
         describe();
       });
@@ -322,15 +490,15 @@ to appear.</p>
 
       player.attachMediaElement(video);
       player.load();
-      video.play().catch(function () { say('Ready \u2014 press play.'); });
+      if (!userPaused) {
+        video.play().catch(function () { if (my === gen) { say('Ready — press play.'); } });
+      }
 
       /*
         Keeping the element is what preserves Picture-in-Picture across
-        a reconnect, position and size included. This is only a
-        fallback for a browser that drops it anyway: it cannot restore
-        where the window was, so it is strictly worse than not losing
-        it, and it is allowed to fail silently (a re-request without a
-        user gesture is often refused).
+        a reconnect. This is only a fallback for a browser that drops it
+        anyway, and it is allowed to fail silently (a re-request without
+        a user gesture is often refused).
        */
       if (wasPip && document.pictureInPictureEnabled) {
         video.addEventListener('loadedmetadata', function once() {
@@ -342,15 +510,14 @@ to appear.</p>
       }
     }
 
-    // Registered once, not per connection: the element outlives every
-    // player now, so re-adding this on each reconnect would stack up a
-    // handler per attempt.
+    // Registered once: the element outlives every player.
     video.addEventListener('ended', function () {
-      say('Stream ended \u2014 waiting for a publisher\u2026');
+      if (mode !== 'native') { return; }
+      say('Stream ended — waiting for a publisher…');
       schedule();
     });
 
-    if (!window.mpegts || !mpegts.isSupported()) {
+    if (!mseOk && !engine) {
       say('This browser cannot play MPEG-TS. Use the command below.');
       return;
     }
