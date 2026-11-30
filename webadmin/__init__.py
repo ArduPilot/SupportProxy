@@ -31,6 +31,8 @@ $WEBADMIN_KEYDB_PATH is /home/proxy/keys.tdb then create_app() reads
                                     # no link.
     }
 """
+import functools
+import hashlib
 import json
 import os
 import subprocess
@@ -129,6 +131,23 @@ def create_app(test_config=None):
     # The video templates loop over slots; keep the count in one place
     # rather than repeating it in every route that renders them.
     app.jinja_env.globals['max_video_slots'] = keydb_lib.MAX_VIDEO_PORTS
+
+    # Rehash cached assets when their size or modification time changes.
+    @functools.lru_cache(maxsize=256)
+    def static_hash(path, mtime_ns, size):
+        with open(path, 'rb') as f:
+            return hashlib.sha256(f.read()).hexdigest()[:12]
+
+    def static_v(filename):
+        path = os.path.join(app.static_folder, filename)
+        try:
+            st = os.stat(path)
+            v = static_hash(path, st.st_mtime_ns, st.st_size)
+        except OSError:
+            v = '0'
+        return url_for('static', filename=filename, v=v)
+
+    app.jinja_env.globals['static_v'] = static_v
 
     @app.route('/')
     def index():
