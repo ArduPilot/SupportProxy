@@ -144,9 +144,6 @@ public:
     uint16_t pmt_pid(void) const { return pmt_pid_; }
     const TSStats &stats(void) const { return stats_; }
 
-    // True if this stream_type is one a browser MSE player can use.
-    static bool stream_type_playable(uint8_t st);
-
     // Forget everything about the current stream.
     //
     // A new publisher is a new stream: its PSI, continuity counters and
