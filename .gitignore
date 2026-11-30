@@ -20,3 +20,5 @@ htmlcov/
 # CI artifacts
 .github/workflows/*.log
 ci_test_output/
+# HEVC WASM build tree
+/build/

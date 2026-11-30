@@ -1,0 +1,12 @@
+Browser HEVC decoder used by the web viewer's software fallback
+(hevc-codec.js, hevc-codec.wasm.gz).
+
+FFmpeg 8.1.3: HEVC decoder and parser, libswscale. LGPL-2.1-or-later,
+see LICENSE-LGPL-2.1.txt.
+source:  https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz
+sha256:  7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
+         (signed by the FFmpeg release key FCF986EA15E6E293A5644F10B4322F04D67658D8)
+
+Built with Emscripten 3.1.69. The wrapper (webadmin/hevc/decoder.c) and the
+script that rebuilds these files from that source (webadmin/hevc/build.sh)
+are in this repository; FFmpeg itself is unmodified.
