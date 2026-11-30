@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <title>{% block title %}{{ config.WEBUI_TITLE }}{% endblock %}</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<link rel="stylesheet" href="{{ static_v('style.css') }}">
 {% block head_extra %}{% endblock %}
 </head>
 <body data-auto-refresh="{% block auto_refresh_seconds %}{% endblock %}">
 <header>
   <a class="brand" href="{{ url_for('index') }}">
-    <img src="{{ url_for('static', filename='ardupilot_logo.png') }}"
+    <img src="{{ static_v('ardupilot_logo.png') }}"
          alt="ArduPilot" class="logo"
          width="245" height="88" fetchpriority="high">
     <h1>{{ config.WEBUI_TITLE }}</h1>
@@ -79,10 +79,10 @@
      target="_blank" rel="noopener">{{ config.GIT_VERSION }}</a>
 </footer>
 {% endif %}
-<script src="{{ url_for('static', filename='password-toggle.js') }}" defer></script>
-<script src="{{ url_for('static', filename='admin-add.js') }}" defer></script>
-<script src="{{ url_for('static', filename='localtime.js') }}" defer></script>
-<script src="{{ url_for('static', filename='auto-refresh.js') }}" defer></script>
-<script src="{{ url_for('static', filename='video-toggle.js') }}" defer></script>
+<script src="{{ static_v('password-toggle.js') }}" defer></script>
+<script src="{{ static_v('admin-add.js') }}" defer></script>
+<script src="{{ static_v('localtime.js') }}" defer></script>
+<script src="{{ static_v('auto-refresh.js') }}" defer></script>
+<script src="{{ static_v('video-toggle.js') }}" defer></script>
 </body>
 </html>
