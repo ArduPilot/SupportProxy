@@ -113,9 +113,16 @@ off by default. If the entry has a publish password, one that *is*
 supplied and is wrong is still refused.
 
 **Watching.** In the browser from the web UI, or outside it with the
-`ffplay`/`vlc` command the page offers. The browser player needs H.264:
-Chrome and Firefox will not decode HEVC in Media Source Extensions on
-desktop Linux, and nothing here transcodes.
+`ffplay`/`vlc` command the page offers. H.264 plays natively. HEVC plays
+natively where the browser's Media Source Extensions can decode it (Safari,
+and Chrome/Edge with a hardware decoder); elsewhere, such as Chrome and
+Firefox on desktop Linux, the page decodes it in software with a WebAssembly
+build of FFmpeg's HEVC decoder (`webadmin/hevc/`, about 330 KB, fetched only
+when needed). Software decoding is video only and CPU bound: a machine that
+cannot keep up skips ahead to the next keyframe rather than falling behind,
+and the page says so. The publisher must send VPS/SPS/PPS before each
+keyframe (most encoders do; for x265 use `repeat-headers=1`), or a viewer
+that joins mid-stream never gets a picture. Nothing here transcodes.
 
 RTSP playback is also available on each existing video port:
 
@@ -164,10 +171,13 @@ and the link-bound token is refused for RTSP playback, which is admitted
 once and not re-checked.
 
 The shared page plays over WebSocket where the browser has Media Source
-Extensions, and over HLS where it does not (iPhones, whose browsers all use
-WebKit). HLS runs several seconds behind live: segments are cut at
-keyframes, at least 2 and under 6 seconds apart (`EXT-X-TARGETDURATION` is a
-fixed 6), and a player starts about three segment lengths back. The camera
+Extensions (including Safari's ManagedMediaSource on iOS 17.1 and later),
+with the same software fallback for HEVC, and over HLS where it has
+neither. Safari will not play HEVC in HLS's MPEG-TS segments, so an HLS
+failure tries the software decoder too. HLS runs several seconds behind
+live: segments are cut at keyframes, at least 2 and under 6 seconds apart
+(`EXT-X-TARGETDURATION` is a fixed 6), and a player starts about three
+segment lengths back. The camera
 needs a keyframe at least every 6 seconds for HLS to work; a longer gap is
 treated as a timestamp jump. Shorter keyframe intervals shorten the delay.
 

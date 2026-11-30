@@ -11,14 +11,18 @@
      data-host="{{ host }}"
      data-port="{{ port }}"
      data-number="{{ number }}">
-  <video id="player" controls autoplay muted playsinline
+  <video id="player" controls muted playsinline
          width="640" style="max-width:100%;background:#000"></video>
   <div class="video-status" id="status">Connecting&hellip;</div>
 </div>
 <p class="hint">The picture appears while the vehicle is streaming. If it is
 not, this page keeps trying. Playback may run a few seconds behind live on
 some phones.</p>
-<script src="{{ url_for('static', filename='vendor/mpegts.js/mpegts.js') }}"></script>
-<script src="{{ url_for('static', filename='watch.js') }}"></script>
+<script src="{{ static_v('vendor/mpegts.js/mpegts.js') }}"></script>
+<script src="{{ static_v('hevc-player.js') }}"
+        data-worker="{{ static_v('hevc-worker.js') }}"
+        data-glue="{{ static_v('vendor/hevc/hevc-codec.js') }}"
+        data-wasm="{{ static_v('vendor/hevc/hevc-codec.wasm.gz') }}"></script>
+<script src="{{ static_v('watch.js') }}"></script>
 {% endif %}
 {% endblock %}
