@@ -167,15 +167,6 @@ void TSScanner::reset(void)
     hls_resume(next_seq, epoch);
 }
 
-bool TSScanner::stream_type_playable(uint8_t st)
-{
-    // What a browser MSE player can make use of. HEVC is deliberately
-    // excluded: mpegts.js can demux it but MSE support is absent on
-    // most desktops.
-    return st == TS_STREAM_H264 || st == TS_STREAM_AAC_ADTS
-        || st == TS_STREAM_AAC_LATM;
-}
-
 // ----------------------------------------------------------- scanning
 
 void TSScanner::parse_pat(const uint8_t *sec, size_t n, uint64_t off)
