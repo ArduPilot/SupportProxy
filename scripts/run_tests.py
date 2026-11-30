@@ -57,7 +57,9 @@ PHASES = [
                               'tests/test_video_view.py',
                               'tests/test_video_rtsp.py',
                               'tests/test_video_rtsp_view.py',
-                              'tests/test_video_testtool.py']),
+                              'tests/test_video_testtool.py',
+                              'tests/test_hevc_worker.py',
+                              'tests/test_hevc_browser.py']),
     ('Webadmin Tests',       ['tests/webadmin/']),
 ]
 

@@ -315,9 +315,13 @@ class TestPlayerTeardown:
 
     def test_a_codec_failure_does_not_retry_forever(self, client,
                                                     keydb_path):
+        """An unplayable stream must not reconnect in a tight loop: mode
+        switching is bounded, then it waits 30 s between attempts."""
         html = self._page(client, keydb_path)
         assert 'MEDIA_ERROR' in html
-        assert 'codecFailed' in html
+        assert '++flips > 3' in html
+        i = html.index('function slowRetry(')
+        assert '30000' in html[i:i + 800]
 
     def test_progress_comes_from_the_element_not_mpegts(self, client,
                                                         keydb_path):
@@ -336,7 +340,9 @@ class TestPlayerTeardown:
         assert "addEventListener('loadedmetadata'" in html
         # the reset must live in the element handler, not only MEDIA_INFO
         playing = html.index("addEventListener('playing'")
-        assert 'mediaErrors = 0' in html[playing:playing + 400]
+        assert 'progressed()' in html[playing:playing + 200]
+        progressed = html.index('function progressed()')
+        assert 'mediaErrors = 0' in html[progressed:progressed + 300]
 
     def test_only_an_unsupported_codec_is_permanent(self, client,
                                                     keydb_path):
@@ -356,9 +362,11 @@ class TestPlayerTeardown:
 
     def test_reconnects_are_serialised(self, client, keydb_path):
         """Several events fire for one disconnect; each must not start
-        its own player."""
+        its own player, and a late callback from a superseded attempt
+        must not resurrect it."""
         html = self._page(client, keydb_path)
-        assert 'pending' in html
+        assert 'if (timer) { return; }' in html
+        assert 'if (my !== gen) { return; }' in html
 
     def test_retry_backs_off(self, client, keydb_path):
         """Without a publisher there is nothing to connect to, so a
@@ -420,7 +428,7 @@ class TestPictureInPictureSurvivesReconnect:
         # first line that is exactly four spaces and a brace. start() is
         # the last function, so slicing to end-of-file would sweep in
         # the once-registered handler that follows it.
-        i = html.index('function start(')
+        i = html.index('function startNative(')
         j = html.index('\n    }', i)
         assert "addEventListener('ended'" not in html[i:j], \
             'registered per connection rather than once'
@@ -845,3 +853,121 @@ class TestShareLink:
         r = app.test_client().get(
             '/watch/%d/0/%s/index.m3u8' % (ALICE_PORT2, tok))
         assert r.status_code == 503
+
+
+class TestHevcSoftwareFallback:
+    """HEVC plays in software where the browser's MSE cannot decode it."""
+
+    ASSETS = ('hevc-player.js', 'hevc-worker.js',
+              'vendor/hevc/hevc-codec.js', 'vendor/hevc/hevc-codec.wasm.gz')
+
+    def _owner_page(self, client, keydb_path):
+        _enable_video(keydb_path, ALICE_PORT2)
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        return client.get('/video/').get_data(as_text=True)
+
+    def _share_page(self, app, keydb_path):
+        _enable_video(keydb_path, ALICE_PORT2)
+        ke = fetch_entry(keydb_path, ALICE_PORT2)
+        tok = videotoken.mint_share(ke.secret_key, ALICE_PORT2, 0, 3600)
+        return app.test_client().get(
+            '/watch/%d/0/%s/' % (ALICE_PORT2, tok)).get_data(as_text=True)
+
+    @staticmethod
+    def _versioned(html, name):
+        import re
+        m = re.search(r'/static/%s\?v=([0-9a-f]{12})"' % re.escape(name), html)
+        return m and m.group(1)
+
+    def test_both_pages_load_versioned_decoder_assets(self, app, client,
+                                                      keydb_path):
+        """Static files are cached for a day; the content hash keeps a
+        deploy from mixing old and new decoder files."""
+        for html in (self._owner_page(client, keydb_path),
+                     self._share_page(app, keydb_path)):
+            for name in self.ASSETS + ('vendor/mpegts.js/mpegts.js',):
+                assert self._versioned(html, name), name
+
+    def test_base_assets_are_versioned(self, client, keydb_path):
+        html = self._owner_page(client, keydb_path)
+        for name in ('style.css', 'ardupilot_logo.png', 'password-toggle.js',
+                     'admin-add.js', 'localtime.js', 'auto-refresh.js', 'video-toggle.js'):
+            assert self._versioned(html, name), name
+
+    def test_browser_probe_skips_on_timeout(self, monkeypatch):
+        import runpy
+        import subprocess
+        from pathlib import Path
+
+        tests = Path(__file__).resolve().parents[1]
+        monkeypatch.syspath_prepend(str(tests))
+        monkeypatch.setenv('CHROME', __file__)
+        monkeypatch.setattr('shutil.which', lambda name: name)
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd[0])
+            if cmd[0] == 'node':
+                raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
+            return subprocess.CompletedProcess(cmd, 0, stdout='libx264 libx265')
+
+        monkeypatch.setattr(subprocess, 'run', run)
+        module = runpy.run_path(str(tests / 'test_hevc_browser.py'))
+        assert module['pytestmark'].args == (True,)
+        assert calls == ['ffmpeg', 'node']
+
+    def test_version_follows_file_content(self, app):
+        import hashlib
+        import os
+        with open(os.path.join(app.static_folder, 'hevc-worker.js'), 'rb') as f:
+            want = hashlib.sha256(f.read()).hexdigest()[:12]
+        with app.test_request_context():
+            url = app.jinja_env.globals['static_v']('hevc-worker.js')
+        assert url.endswith('?v=' + want)
+
+    def test_wasm_is_served_gzip_encoded(self, client):
+        """The browser inflates it on fetch; the page relies on that
+        rather than decompressing it itself."""
+        import gzip
+        r = client.get('/static/vendor/hevc/hevc-codec.wasm.gz')
+        assert r.status_code == 200
+        assert r.headers['Content-Type'] == 'application/wasm'
+        assert r.headers.get('Content-Encoding') == 'gzip'
+        assert gzip.decompress(r.get_data())[:4] == b'\0asm'
+
+    def test_unsupported_codec_tries_software_first(self, client, keydb_path):
+        """A browser that cannot decode HEVC rejects the SourceBuffer
+        (MEDIA_MSE_ERROR), which must reach the software path rather
+        than burning three retries and giving up."""
+        html = self._owner_page(client, keydb_path)
+        assert 'MEDIA_MSE_ERROR' in html
+        i = html.index('var unsupported')
+        assert 'nativeFailed(' in html[i:i + 1200]
+        j = html.index('function nativeFailed(')
+        assert "switchMode('software')" in html[j:j + 200]
+
+    def test_share_page_gates_on_mpegts_support(self, app, keydb_path):
+        """mpegts.isSupported() covers Safari's ManagedMediaSource; a
+        window.MediaSource check sent every iPhone to HLS."""
+        import os
+        with open(os.path.join(app.static_folder, 'watch.js')) as f:
+            js = f.read()
+        assert 'mpegts.isSupported()' in js
+        assert 'window.MediaSource' not in js
+
+    @pytest.mark.skipif(__import__('shutil').which('node') is None,
+                        reason='needs node')
+    def test_rendered_scripts_parse(self, app, client, keydb_path, tmp_path):
+        """The inline player script is only ever parsed by a browser;
+        catch a syntax error here instead."""
+        import re
+        import subprocess
+        html = self._owner_page(client, keydb_path)
+        scripts = re.findall(r'<script>(.*?)</script>', html, re.S)
+        assert scripts
+        for i, js in enumerate(scripts):
+            f = tmp_path / ('inline%d.js' % i)
+            f.write_text(js)
+            r = subprocess.run(['node', '--check', str(f)],
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
