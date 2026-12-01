@@ -1,19 +1,33 @@
 """Video settings in the owner and admin edit forms.
 
-Video ports are admin-allocated, like port1: they share one global
-listening-port namespace, so owners must not be able to pick their own.
-Owners control everything else about their video. Both halves are tested
-here, along with the password set/clear semantics.
+Owners allocate their own video ports. Ports share one global
+listening-port namespace, so every choice is checked against the whole
+database, and a new owner-chosen port must come from the video range.
+Owners get a capped disk budget, and turning video on seeds a bounded
+budget and retention. Admins are exempt from the range and the cap.
 """
 import re
 
+import pytest
+
 import keydb_lib
+from webadmin import videoform
 
 from _test_helpers import (ALICE_PASS, ALICE_PORT1, ALICE_PORT2, BOB_PASS,
                            BOB_PORT1, BOB_PORT2, fetch_entry, login_as)
 
 VPORT_A = 21001
 VPORT_B = 21002
+OWNER_VPORT = keydb_lib.VIDEO_PORT_BASE + 10
+_real_port_held = videoform._port_held
+
+
+@pytest.fixture(autouse=True)
+def _no_host_probe(monkeypatch):
+    """The database rules are tested apart from what this host happens
+    to have listening; test_owner_cannot_take_a_port_held_on_the_host
+    puts the real probe back."""
+    monkeypatch.setattr(videoform, '_port_held', lambda port: False)
 
 
 def _owner_post(client, **over):
@@ -30,14 +44,14 @@ def _admin_post(client, port2, **over):
 
 
 class TestOwnerVideo:
-    def test_owner_form_has_no_port_fields(self, client, keydb_path):
-        """Ports are admin-only; the owner page must not offer them."""
+    def test_owner_form_has_port_fields(self, client, keydb_path):
         login_as(client, ALICE_PORT1, ALICE_PASS)
         html = client.get('/me/').get_data(as_text=True)
-        assert 'Video' in html
         assert 'video_enabled' in html
-        assert 'name="video_port_1"' not in html
-        assert 'name="video_quota_mb"' not in html
+        assert 'name="video_port_count"' in html
+        assert 'name="video_port_1"' in html
+        assert 'name="video_quota_mb"' in html
+        assert 'ask an admin to allocate' not in html
 
     def test_owner_can_enable_video_and_slot_options(self, client, keydb_path):
         login_as(client, ALICE_PORT1, ALICE_PASS)
@@ -66,14 +80,179 @@ class TestOwnerVideo:
         assert not ke.video_enabled()
         assert ke.slot_opt_names(0) == []
 
-    def test_owner_cannot_set_ports_by_posting_them(self, client, keydb_path):
-        """Posting the admin-only field must not take effect."""
+    def test_owner_can_allocate_ports(self, client, keydb_path):
         login_as(client, ALICE_PORT1, ALICE_PASS)
-        _owner_post(client, video_enabled='y', video_port_1=str(VPORT_A),
-                    video_quota_mb='9999')
+        resp = _owner_post(client, video_enabled='y', video_port_count='2',
+                           video_port_1=str(OWNER_VPORT),
+                           video_port_2=str(OWNER_VPORT + 1))
+        assert resp.status_code == 302
         ke = fetch_entry(keydb_path, ALICE_PORT2)
-        assert ke.video_ports == [0, 0, 0, 0, 0]
-        assert ke.video_quota_mb == 0
+        assert ke.video_ports == [OWNER_VPORT, OWNER_VPORT + 1, 0, 0, 0]
+
+    def test_owner_new_port_must_be_in_video_range(self, client, keydb_path):
+        """Keeps owners out of the MAVLink port blocks."""
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        _owner_post(client, video_enabled='y', video_port_count='1',
+                    video_port_1=str(VPORT_A))
+        assert fetch_entry(keydb_path, ALICE_PORT2).video_ports[0] == 0
+
+    def test_owner_keeps_a_low_port_an_admin_gave(self, client, keydb_path):
+        login_as(client, BOB_PORT1, BOB_PASS)
+        _admin_post(client, ALICE_PORT2, video_enabled='y',
+                    video_port_count='1', video_port_1=str(VPORT_A))
+        client.get('/logout')
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        _owner_post(client, video_enabled='y', video_port_count='1',
+                    video_port_1=str(VPORT_A), video_audio='y')
+        ke = fetch_entry(keydb_path, ALICE_PORT2)
+        assert ke.video_ports[0] == VPORT_A
+        assert ke.entry_opt_names() == ['audio']
+
+    def test_owner_port_collision_is_refused(self, client, keydb_path):
+        login_as(client, BOB_PORT1, BOB_PASS)
+        _admin_post(client, BOB_PORT2, port1=BOB_PORT1, is_admin='y',
+                    video_enabled='y', video_port_count='1',
+                    video_port_1=str(OWNER_VPORT))
+        assert fetch_entry(keydb_path, BOB_PORT2).video_ports[0] == OWNER_VPORT
+        client.get('/logout')
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        resp = _owner_post(client, video_enabled='y', video_port_count='1',
+                           video_port_1=str(OWNER_VPORT))
+        assert resp.status_code == 302
+        assert fetch_entry(keydb_path, ALICE_PORT2).video_ports[0] == 0
+
+    def test_enabling_video_seeds_budget_and_retention(self, client,
+                                                       keydb_path):
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        _owner_post(client, video_enabled='y', video_record_1='y')
+        ke = fetch_entry(keydb_path, ALICE_PORT2)
+        assert ke.video_quota_mb == keydb_lib.DEFAULT_VIDEO_QUOTA_MB
+        assert ke.log_retention_days == keydb_lib.DEFAULT_LOG_RETENTION_DAYS
+
+    def test_seeding_keeps_explicit_values(self, client, keydb_path):
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        _owner_post(client, video_enabled='y', video_quota_mb='2048',
+                    log_retention_days='3')
+        ke = fetch_entry(keydb_path, ALICE_PORT2)
+        assert ke.video_quota_mb == 2048
+        assert ke.log_retention_days == 3.0
+
+    def test_owner_budget_is_capped(self, client, keydb_path):
+        from webadmin.forms import OWNER_MAX_VIDEO_QUOTA_MB
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        _owner_post(client, video_enabled='y')
+        _owner_post(client, video_enabled='y',
+                    video_quota_mb=str(OWNER_MAX_VIDEO_QUOTA_MB + 1))
+        assert (fetch_entry(keydb_path, ALICE_PORT2).video_quota_mb
+                == keydb_lib.DEFAULT_VIDEO_QUOTA_MB)
+        _owner_post(client, video_enabled='y', video_quota_mb='0')
+        assert (fetch_entry(keydb_path, ALICE_PORT2).video_quota_mb
+                == keydb_lib.DEFAULT_VIDEO_QUOTA_MB)
+
+    def test_owner_keeps_a_larger_budget_an_admin_gave(self, client,
+                                                       keydb_path):
+        login_as(client, BOB_PORT1, BOB_PASS)
+        _admin_post(client, ALICE_PORT2, video_enabled='y',
+                    video_quota_mb='20000')
+        client.get('/logout')
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        _owner_post(client, video_enabled='y', video_quota_mb='20000',
+                    video_audio='y')
+        ke = fetch_entry(keydb_path, ALICE_PORT2)
+        assert ke.video_quota_mb == 20000
+        assert ke.entry_opt_names() == ['audio']
+
+    @pytest.mark.parametrize('kind', ['tcp', 'udp'])
+    def test_owner_cannot_take_a_port_held_on_the_host(
+            self, client, keydb_path, monkeypatch, kind):
+        """The database does not know other services' ports."""
+        import socket
+        monkeypatch.setattr(videoform, '_port_held', _real_port_held)
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM
+                            if kind == 'tcp' else socket.SOCK_DGRAM)
+        for held in range(keydb_lib.VIDEO_PORT_BASE + 500,
+                          keydb_lib.VIDEO_PORT_BASE + 600):
+            try:
+                srv.bind(('0.0.0.0', held))
+                break
+            except OSError:
+                continue
+        else:
+            pytest.skip('no free port in the video range')
+        if kind == 'tcp':
+            srv.listen(1)
+        try:
+            assert videoform._port_held(held)
+            login_as(client, ALICE_PORT1, ALICE_PASS)
+            _owner_post(client, video_enabled='y', video_port_count='1',
+                        video_port_1=str(held))
+            assert fetch_entry(keydb_path, ALICE_PORT2).video_ports[0] == 0
+        finally:
+            srv.close()
+
+    def test_suggestions_skip_ports_held_on_the_host(self, client,
+                                                     keydb_path, monkeypatch):
+        base = keydb_lib.VIDEO_PORT_BASE
+        monkeypatch.setattr(videoform, '_port_held',
+                            lambda port: port in (base, base + 1))
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        html = client.get('/me/').get_data(as_text=True)
+        assert re.search(r'name="video_port_1"[^>]*value="%d"' % (base + 2),
+                         html) or re.search(
+            r'value="%d"[^>]*name="video_port_1"' % (base + 2), html)
+
+    def test_rejected_old_form_keeps_ports(self, client, keydb_path):
+        """A form from before owners had port fields, rejected for another
+        reason, must come back with the stored ports so resubmitting it
+        does not release them."""
+        login_as(client, BOB_PORT1, BOB_PASS)
+        _admin_post(client, ALICE_PORT2, video_enabled='y',
+                    video_port_count='1', video_port_1=str(VPORT_A))
+        client.get('/logout')
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        resp = _owner_post(client, video_enabled='y', video_grace_s='99999')
+        assert resp.status_code == 200
+        html = resp.get_data(as_text=True)
+        tag = re.search(r'<input[^>]*name="video_port_1"[^>]*>', html).group(0)
+        assert 'value="%d"' % VPORT_A in tag
+        assert 'form-error' in html
+
+    def test_a_form_without_port_fields_keeps_ports(self, client, keydb_path):
+        """A page rendered before owners had port fields must not release
+        the ports an admin allocated when it is saved."""
+        login_as(client, BOB_PORT1, BOB_PASS)
+        _admin_post(client, ALICE_PORT2, video_enabled='y',
+                    video_port_count='1', video_port_1=str(VPORT_A))
+        client.get('/logout')
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        _owner_post(client, video_enabled='y', video_audio='y')
+        ke = fetch_entry(keydb_path, ALICE_PORT2)
+        assert ke.video_ports[0] == VPORT_A
+        assert ke.entry_opt_names() == ['audio']
+
+    def test_recording_another_slot_seeds_retention(self, client, keydb_path):
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        _owner_post(client, video_enabled='y', video_record_1='y')
+        # the owner sets keep-forever while slot 1 records
+        _owner_post(client, video_enabled='y', video_record_1='y',
+                    log_retention_days='0')
+        assert fetch_entry(keydb_path, ALICE_PORT2).log_retention_days == 0.0
+        _owner_post(client, video_enabled='y', video_record_1='y',
+                    video_record_2='y', log_retention_days='0')
+        assert (fetch_entry(keydb_path, ALICE_PORT2).log_retention_days
+                == keydb_lib.DEFAULT_LOG_RETENTION_DAYS)
+
+    def test_failed_save_shows_what_was_submitted(self, client, keydb_path):
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        resp = _owner_post(client, video_enabled='y', video_port_count='2',
+                           video_record_2='y', video_grace_s='99999')
+        assert resp.status_code == 200
+        html = resp.get_data(as_text=True)
+        def tag(fid):
+            return re.search(r'<input[^>]*id="%s"[^>]*>' % fid, html).group(0)
+        assert 'checked' in tag('video_enabled')
+        assert 'checked' in tag('video_record_2')
+        assert re.search(r'<option selected value="2">', html)
 
     def test_owner_grace_out_of_range_rejected(self, client, keydb_path):
         login_as(client, ALICE_PORT1, ALICE_PASS)
@@ -198,15 +377,14 @@ class TestVideoSlotRendering:
         client.post('/admin/%d' % ALICE_PORT2, data=data)
         client.get('/logout')
 
-    def test_owner_sees_no_options_for_unallocated_slot(self, client,
-                                                        keydb_path):
-        """Per-slot options for a port an owner can't allocate are noise."""
+    def test_owner_sees_all_slots(self, client, keydb_path):
+        """An owner may allocate a port in the same save."""
         self._allocate(client, keydb_path, [VPORT_A, 0, 0])
         login_as(client, ALICE_PORT1, ALICE_PASS)
         html = client.get('/me/').get_data(as_text=True)
-        assert 'name="video_record_1"' in html      # slot 1 allocated
-        assert 'name="video_record_2"' not in html  # slot 2 is not
-        assert 'not allocated' in html
+        for i in (1, 2, 3):
+            assert 'name="video_record_%d"' % i in html
+            assert 'name="video_port_%d"' % i in html
 
     def test_admin_always_sees_all_slots(self, client, keydb_path):
         """An admin may allocate a port in the same save, so keep them."""
@@ -276,11 +454,10 @@ class TestVideoPortCountSelector:
         assert 'name="video_port_count"' in html
         assert 'data-slot="1"' in html and 'data-slot="3"' in html
 
-    def test_owner_has_no_selector(self, client, keydb_path):
-        """Ports are an admin allocation; an owner cannot ask for more."""
+    def test_owner_has_the_selector(self, client, keydb_path):
         login_as(client, ALICE_PORT1, ALICE_PASS)
         html = client.get('/me/').get_data(as_text=True)
-        assert 'name="video_port_count"' not in html
+        assert 'name="video_port_count"' in html
 
     def test_unused_slots_ship_hidden(self, client, keydb_path):
         """No-JS and first paint: an entry with one port must not show
