@@ -1076,7 +1076,9 @@ static void main_loop(struct listen_port *p)
 			// drop requests that landed since we forked must
 			// survive the delete+rewrite below
 			const uint32_t drop_mask = conn_drop_mask(db, p->port2);
-			conn_delete_for_port2(db, p->port2);
+			// not the video child's rows
+			conn_delete_index_range(db, p->port2, 0,
+						VIDEO_CONN_INDEX_BASE - 1);
 			time_t now_t = time(nullptr);
 			if (have_conn1) {
 			    struct ConnEntry e {};
