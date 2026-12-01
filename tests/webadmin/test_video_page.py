@@ -502,6 +502,33 @@ def test_raw_thermal_offers_desktop_viewer(client, keydb_path, monkeypatch):
     assert 'Enter the viewer password' not in html
 
 
+def test_combined_stream_link_needs_a_video_and_a_raw_thermal_publisher(
+        client, keydb_path, monkeypatch):
+    from types import SimpleNamespace
+    from webadmin import connections
+    import conntdb_lib
+    _enable_video(keydb_path, ALICE_PORT2, ports=(VPORT, VPORT+1, VPORT+2))
+    pub = conntdb_lib.CONN_ROLE_VIDEO_PUB
+    rows = [SimpleNamespace(stream_idx=2, role=pub, app_proto=conntdb_lib.CONN_APP_MATROSKA)]
+    monkeypatch.setattr(connections, 'list_for_port2', lambda port: rows)
+    login_as(client, ALICE_PORT1, ALICE_PASS)
+    client.application.config['LIVE_VIEWER_URL'] = 'https://plot.ardupilot.org/video-live/'
+    # raw thermal alone: nothing to combine it with
+    assert 'video-mux-link' not in client.get('/video/').get_data(as_text=True)
+    # the camera's video arrives over RTSP, and is recorded as such
+    rows.append(SimpleNamespace(stream_idx=1, role=pub, app_proto=conntdb_lib.CONN_APP_RTSP))
+    rows.append(SimpleNamespace(stream_idx=0, role=pub, app_proto=conntdb_lib.CONN_APP_RTSP))
+    html = client.get('/video/').get_data(as_text=True)
+    assert html.count('video-mux-link') == 1
+    # the first video slot with the raw thermal slot, on the video slot's port
+    assert ('href="https://plot.ardupilot.org/video-live/?live='
+            'wss%%3A%%2F%%2Flocalhost%%3A%d%%2Fmux%%2F1%%2C3"' % VPORT) in html
+    # the per-slot raw thermal link is still there
+    assert html.count('video-live-link') == 1
+    client.application.config['LIVE_VIEWER_URL'] = ''
+    assert 'video-mux-link' not in client.get('/video/').get_data(as_text=True)
+
+
 def test_raw_thermal_live_viewer_link_is_configurable(client, keydb_path, monkeypatch):
     from types import SimpleNamespace
     from webadmin import connections
