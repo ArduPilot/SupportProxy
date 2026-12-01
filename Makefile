@@ -12,7 +12,7 @@ CXXFLAGS := $(CXXFLAGS) -DMAVLINK_SIGNING_TIMESTAMP_LIMIT=600
 LIBS := -ltdb -lssl -lcrypto
 
 # Source files
-SOURCES := supportproxy.cpp mavlink.cpp util.cpp keydb.cpp conntdb.cpp tlog.cpp session.cpp binlog.cpp cleanup.cpp websocket.cpp video.cpp videoauth.cpp videots.cpp videostream.cpp videorec.cpp videoview.cpp httpreq.cpp videortsp.cpp videortmp.cpp videortspview.cpp
+SOURCES := supportproxy.cpp mavlink.cpp util.cpp keydb.cpp conntdb.cpp tlog.cpp session.cpp binlog.cpp cleanup.cpp websocket.cpp video.cpp videoauth.cpp videots.cpp videostream.cpp videorec.cpp videoview.cpp videomux.cpp httpreq.cpp videortsp.cpp videortmp.cpp videortspview.cpp
 OBJECTS := $(SOURCES:.cpp=.o)
 TARGET := supportproxy
 
@@ -95,7 +95,8 @@ session.o: session.cpp session.h keydb.h
 binlog.o: binlog.cpp binlog.h session.h mavlink.h util.h cleanup.h $(MAVLINK_DIR)/protocol.h
 cleanup.o: cleanup.cpp cleanup.h keydb.h
 websocket.o: websocket.cpp websocket.h util.h
-video.o videoview.o: videomkv.h
+video.o videoview.o videomux.o supportproxy.o: videomkv.h videomux.h videostream.h videots.h
+videomux.o: videomux.cpp videortsp.h
 
 video.o: video.cpp video.h videoauth.h videots.h videostream.h videorec.h videoview.h httpreq.h videortsp.h videortmp.h conntdb.h keydb.h util.h
 videoauth.o: videoauth.cpp videoauth.h conntdb.h keydb.h
@@ -108,7 +109,7 @@ videoview.o: videoview.cpp videoview.h httpreq.h videostream.h videots.h videoau
 httpreq.o: httpreq.cpp httpreq.h
 videortsp.o: videortsp.cpp videortsp.h
 video.o videoview.o videortspview.o: videortspview.h
-videortspview.o: videortspview.cpp videoview.h videostream.h videomkv.h videots.h videoauth.h httpreq.h keydb.h
+videortspview.o: videortspview.cpp videoview.h videomux.h videostream.h videomkv.h videots.h videoauth.h httpreq.h keydb.h
 videortmp.o: videortmp.cpp videortmp.h httpreq.h
 
 # Testing

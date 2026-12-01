@@ -54,6 +54,7 @@ void VideoViewer::start(int fd, int port2, uint32_t peer_ip_be,
     token_.clear();
     token_checked_ = now;
     drop_reason_ = "";
+    mux_ = mux_wait_ = false;
 
     int one = 1;
     setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
@@ -91,6 +92,8 @@ void VideoViewer::fail(int code, const char *reason, const char *text)
     out_sent_ = 0;
     state_ = VV_RESPONDING;
     streaming_ = false;
+    // a refused request is not a viewer of the combined stream
+    mux_ = mux_wait_ = false;
 }
 
 static uint32_t hls_incarnation = 0;
@@ -354,6 +357,14 @@ bool VideoViewer::on_readable(const struct KeyEntry &ke, int slot,
      */
     uint8_t buf[2048];
     holding_bytes_ = false;
+    if (mux_wait_) {
+        // its request has been read: only a close is of interest
+        if (::recv(fd_, buf, sizeof(buf), 0) == 0) {
+            drop_reason_ = "peer closed";
+            return false;
+        }
+        return true;
+    }
     const ssize_t n = ::recv(fd_, buf, sizeof(buf), MSG_PEEK);
     if (n == 0) {
         drop_reason_ = "peer closed";
@@ -447,6 +458,16 @@ bool VideoViewer::on_readable(const struct KeyEntry &ke, int slot,
         return true; // parent consumes only the header after authenticating
     }
 
+    // /mux/A,B: the entry's combined stream rather than this slot's
+    int mux_a = 0, mux_b = 0;
+    mux_ = video_mux_target(peek.path(), mux_a, mux_b);
+    if (!mux_ && peek.path().compare(0, 5, "/mux/") == 0) {
+        // not a pair: it must not be answered with this slot's own stream
+        (void)::recv(fd_, buf, size_t(n), 0);
+        fail(404, "not found", "Try /mux/1,3: a video slot and a raw thermal slot.");
+        return true;
+    }
+
     // A WebSocket upgrade: hand the untouched socket to WebSocket.
     if (!peek.header("Upgrade").empty()
         && peek.header("Upgrade").find("ebsocket") != std::string::npos) {
@@ -455,7 +476,19 @@ bool VideoViewer::on_readable(const struct KeyEntry &ke, int slot,
             // plain HTTP error it can actually display.
             (void)::recv(fd_, buf, size_t(n), 0);
             kind_ = VVK_HTTP;
-            fail(401, "unauthorized", "A viewer token or password is required.");
+            mux_ = false;
+            fail(401, "unauthorized", mux_a
+                 ? "A viewer password is required."
+                 : "A viewer token or password is required.");
+            return true;
+        }
+        const int refused = mux_ ? mux_open(slot, mux_a, mux_b) : 0;
+        if (refused) {
+            (void)::recv(fd_, buf, size_t(n), 0);
+            kind_ = VVK_HTTP;
+            mux_ = false;
+            fail(refused, "combined stream unavailable",
+                 "This pair of video slots cannot be combined now.");
             return true;
         }
         kind_ = VVK_WS;
@@ -469,6 +502,25 @@ bool VideoViewer::on_readable(const struct KeyEntry &ke, int slot,
     if (req_.method() != "GET") {
         fail(405, "method not allowed", "Only GET is served here.");
         return true;
+    }
+
+    if (mux_) {
+        if (!ws_authorise(ke, slot, req_)) {
+            mux_ = false;
+            fail(401, "unauthorized", "A viewer password is required.");
+            return true;
+        }
+        const int refused = mux_open(slot, mux_a, mux_b);
+        if (refused) {
+            mux_ = false;
+            fail(refused, "combined stream unavailable",
+                 "This pair of video slots cannot be combined now.");
+            return true;
+        }
+        // this request may be what starts the mux: give it time to
+        mux_wait_ = true;
+        mux_wait_since_ = now;
+        return mux_wait_pump(ke, slot, now);
     }
 
     // HLS: /v1.m3u8 and /v1-<seq>.ts, cut from the ring without copying
@@ -584,9 +636,28 @@ bool VideoViewer::flush(time_t now)
     return true;
 }
 
-bool VideoViewer::on_writable(const VideoRing &ring, time_t now)
+bool VideoViewer::mux_wait_pump(const struct KeyEntry &ke, int slot,
+                                time_t now)
 {
-    if (rtsp_view_) return rtsp_view_->on_writable(ring, now);
+    uint64_t anchor = 0;
+    if (!gate_->mux_scanner().join_offset(anchor)
+        && now - mux_wait_since_ < VIDEO_MUX_HTTP_WAIT_S) {
+        return true;
+    }
+    mux_wait_ = false;
+    return begin_stream(ke, slot, gate_->mux_ring(), gate_->mux_scanner(),
+                        true, now);
+}
+
+int VideoViewer::mux_open(int slot, int a, int b)
+{
+    return gate_ != nullptr ? gate_->mux_open(slot, a, b) : 404;
+}
+
+bool VideoViewer::on_writable(const VideoRing &slot_ring, time_t now)
+{
+    if (rtsp_view_) return rtsp_view_->on_writable(slot_ring, now);
+    const VideoRing &ring = mux_ ? gate_->mux_ring() : slot_ring;
     // Queued WebSocket output (e.g. pongs while waiting for a stream).
     if (ws_ != nullptr) {
         if (!ws_->flush()) {
@@ -757,7 +828,8 @@ bool VideoViewer::authorise(const struct KeyEntry &ke, int slot,
     // hex pair (whitespace, a sign), so a variant spelling of a valid
     // token must not be admitted: it would be neither safe to echo nor
     // reliably re-checked.
-    if (!tok.empty()
+    // The combined stream spans slots, and a token names one.
+    if (!mux_ && !tok.empty()
         && tok.find_first_not_of("0123456789.abcdef") == std::string::npos
         && video_token_valid(ke, port2_, slot, tok.c_str(), time(nullptr))) {
         token_ = tok;
@@ -813,11 +885,22 @@ bool VideoViewer::begin_ws(const struct KeyEntry &ke, int slot,
          */
         if (!authorised_) {
             const std::string &target = ws_->request_target();
+            int mux_a = 0, mux_b = 0;
+            const std::string path = target.substr(0, target.find('?'));
+            mux_ = video_mux_target(path, mux_a, mux_b);
+            if (!mux_ && path.compare(0, 5, "/mux/") == 0) {
+                drop_reason_ = "not a pair of slots";
+                return false;
+            }
             std::string tok, pw;
             (void)http_query_value(target, "t", tok);
             (void)http_query_value(target, "pw", pw);
             if (!authorise(ke, slot, tok, pw)) {
                 drop_reason_ = "unauthorized";
+                return false;
+            }
+            if (mux_ && mux_open(slot, mux_a, mux_b) != 0) {
+                drop_reason_ = "combined stream unavailable";
                 return false;
             }
         }
@@ -828,15 +911,17 @@ bool VideoViewer::begin_ws(const struct KeyEntry &ke, int slot,
                http_redact_target(ws_->request_target()).c_str(),
                ws_->is_SSL() ? " (TLS)" : "");
     }
+    const VideoRing &from = mux_ ? gate_->mux_ring() : ring;
+    const VideoScanner &scan = mux_ ? gate_->mux_scanner() : scanner;
     uint64_t anchor = 0;
-    if (!scanner.join_offset(anchor)) {
+    if (!scan.join_offset(anchor)) {
         return true;    // wait for a decodable start point
     }
-    if (!ring.resident(anchor)) {
+    if (!from.resident(anchor)) {
         fail(503, "stream not ready", "Join point is no longer buffered.");
         return true;
     }
-    prefix_ = scanner.prefix; prefix_sent_ = 0;
+    prefix_ = scan.prefix; prefix_sent_ = 0;
     read_pos_ = anchor;
     streaming_ = true;
     state_ = VV_STREAMING;
