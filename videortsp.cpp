@@ -75,6 +75,93 @@ const char *splice_proto_name(splice_proto_t p)
     }
 }
 
+/*
+  First thing in a forked backend: sandbox it, make in_fd its stdin
+  (/dev/null if -1) and out_fd its stdout, and close everything else.
+ */
+void video_backend_child_init(int in_fd, int out_fd)
+{
+    // die with us rather than lingering on a crash
+    prctl(PR_SET_PDEATHSIG, SIGTERM);
+    if (getppid() == 1) {
+        _exit(0);
+    }
+    /*
+      The backend parses SDP, RTP and codec bitstreams from a peer
+      we have only address-authorised. Fixed argv stops shell
+      injection; these stop a parser bug from becoming worse.
+     */
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    struct rlimit rl {};
+    rl.rlim_cur = rl.rlim_max = RTSP_BACKEND_MEM_BYTES;
+    setrlimit(RLIMIT_AS, &rl);
+    rl.rlim_cur = rl.rlim_max = RTSP_BACKEND_CPU_SECONDS;
+    setrlimit(RLIMIT_CPU, &rl);
+    /*
+      Deliberately no RLIMIT_NPROC. It bounds processes and threads
+      per *UID*, not per process, so a small value is instantly
+      exceeded by whatever else the account is already running --
+      ffmpeg then fails at pthread_create and produces no output at
+      all. It is the wrong tool for sandboxing one child.
+     */
+
+    /*
+      Unchecked, a failed dup2 would leave the child running with
+      our stdout -- writing media into the proxy's log. Die
+      instead; the parent sees the exit and reports it.
+     */
+    if (dup2(out_fd, STDOUT_FILENO) == -1) {
+        _exit(126);
+    }
+    if (in_fd >= 0) {
+        if (dup2(in_fd, STDIN_FILENO) == -1) {
+            _exit(126);
+        }
+    } else {
+        const int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            if (dup2(devnull, STDIN_FILENO) == -1) {
+                _exit(126);
+            }
+        }
+    }
+
+    /*
+      Drop every other inherited descriptor.
+
+      Without this the backend keeps the accepted publisher socket
+      open -- visible in ss as ffmpeg and supportproxy both holding
+      the same public connection. The damage is not the leak itself
+      but that the socket never fully closes, so ffmpeg never sees
+      the end of its input, never exits, and running() stays true --
+      which refuses every later publisher on that slot as slot-busy
+      until the child is killed by hand.
+     */
+#ifdef SYS_close_range
+    if (syscall(SYS_close_range, 3, ~0U, 0) != 0)
+#endif
+    {
+        /*
+          Close up to the real limit, not 4096. The old bound only
+          applied when RLIMIT_NOFILE was under 65536, so on a host
+          with a high limit every descriptor above 4095 survived --
+          which is the case this loop exists to cover.
+         */
+        struct rlimit nof {};
+        long maxfd = 4096;
+        if (getrlimit(RLIMIT_NOFILE, &nof) == 0
+            && nof.rlim_cur != RLIM_INFINITY) {
+            maxfd = long(nof.rlim_cur);
+        } else {
+            const long n = sysconf(_SC_OPEN_MAX);
+            maxfd = (n > 0) ? n : 65536;
+        }
+        for (int f = 3; f < maxfd; f++) {
+            ::close(f);
+        }
+    }
+}
+
 bool RtspBackend::start(int port2, int slot, bool want_audio,
                         splice_proto_t proto, const char *vbsf,
                         const char *rtp_codec, int rtp_pt)
@@ -158,90 +245,9 @@ bool RtspBackend::start(int port2, int slot, bool want_audio,
         return false;
     }
     if (pid == 0) {
-        // die with us rather than lingering on a crash
-        prctl(PR_SET_PDEATHSIG, SIGTERM);
-        if (getppid() == 1) {
-            _exit(0);
-        }
-        /*
-          The backend parses SDP, RTP and codec bitstreams from a peer
-          we have only address-authorised. Fixed argv stops shell
-          injection; these stop a parser bug from becoming worse.
-         */
-        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-        struct rlimit rl {};
-        rl.rlim_cur = rl.rlim_max = RTSP_BACKEND_MEM_BYTES;
-        setrlimit(RLIMIT_AS, &rl);
-        rl.rlim_cur = rl.rlim_max = RTSP_BACKEND_CPU_SECONDS;
-        setrlimit(RLIMIT_CPU, &rl);
-        /*
-          Deliberately no RLIMIT_NPROC. It bounds processes and threads
-          per *UID*, not per process, so a small value is instantly
-          exceeded by whatever else the account is already running --
-          ffmpeg then fails at pthread_create and produces no output at
-          all. It is the wrong tool for sandboxing one child.
-         */
-
-        /*
-          Unchecked, a failed dup2 would leave the child running with
-          our stdout -- writing MPEG-TS into the proxy's log. Die
-          instead; the parent sees the exit and reports it.
-         */
-        ::close(media[0]);
-        if (dup2(media[1], STDOUT_FILENO) == -1) {
-            _exit(126);
-        }
-        ::close(media[1]);
-        if (proto == SPLICE_RTMP || proto == SPLICE_RTP) {
-            ::close(feed[1]);
-            if (dup2(feed[0], STDIN_FILENO) == -1) {
-                _exit(126);
-            }
-            ::close(feed[0]);
-        } else {
-            const int devnull = open("/dev/null", O_RDONLY);
-            if (devnull >= 0) {
-                if (dup2(devnull, STDIN_FILENO) == -1) {
-                    _exit(126);
-                }
-                ::close(devnull);
-            }
-        }
-
-        /*
-          Drop every other inherited descriptor.
-
-          Without this the backend keeps the accepted publisher socket
-          open -- visible in ss as ffmpeg and supportproxy both holding
-          the same public connection. The damage is not the leak itself
-          but that the socket never fully closes, so ffmpeg never sees
-          the end of its input, never exits, and running() stays true --
-          which refuses every later publisher on that slot as slot-busy
-          until the child is killed by hand.
-         */
-#ifdef SYS_close_range
-        if (syscall(SYS_close_range, 3, ~0U, 0) != 0)
-#endif
-        {
-            /*
-              Close up to the real limit, not 4096. The old bound only
-              applied when RLIMIT_NOFILE was under 65536, so on a host
-              with a high limit every descriptor above 4095 survived --
-              which is the case this loop exists to cover.
-             */
-            struct rlimit nof {};
-            long maxfd = 4096;
-            if (getrlimit(RLIMIT_NOFILE, &nof) == 0
-                && nof.rlim_cur != RLIM_INFINITY) {
-                maxfd = long(nof.rlim_cur);
-            } else {
-                const long n = sysconf(_SC_OPEN_MAX);
-                maxfd = (n > 0) ? n : 65536;
-            }
-            for (int f = 3; f < maxfd; f++) {
-                ::close(f);
-            }
-        }
+        video_backend_child_init(
+            (proto == SPLICE_RTMP || proto == SPLICE_RTP) ? feed[0] : -1,
+            media[1]);
 
         /*
           -an by default: audio is rarely useful from an aircraft, and

@@ -65,6 +65,10 @@ enum splice_proto_t {
 
 const char *splice_proto_name(splice_proto_t p);
 
+// Called first in a forked ffmpeg backend: sandbox, stdin from in_fd
+// (/dev/null if -1), stdout to out_fd, every other descriptor closed.
+void video_backend_child_init(int in_fd, int out_fd);
+
 class RtspBackend {
 public:
     ~RtspBackend(void);
