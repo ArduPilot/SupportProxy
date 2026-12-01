@@ -849,3 +849,46 @@ Tests: `python3 -m pytest tests/test_video_matroska.py` covers authentication,
 fragmentation, late joining, restart, slow viewers, malformed lengths and
 recording rotation. The camera repository's `sitl/test_support_proxy.py
 --raw-thermal --reconnect` additionally checks actual FFV1 pixels and telemetry.
+
+### Combined RGB and raw thermal (two-track Matroska)
+
+An entry that has an MPEG-TS slot (a camera's RGB stream, however it was
+published) and a raw thermal slot can serve the two as one live Matroska
+stream with two video tracks. A viewer asks for `/mux/A,B` on the port of
+slot A, where A is the MPEG-TS slot and B the raw thermal slot, over HTTP or
+WebSocket:
+
+```text
+wss://HOST:PORT_OF_SLOT_1/mux/1,3
+```
+
+The combined stream needs `ffmpeg` on the proxy host. It exists only while it
+has viewers (and for 30 seconds after the last one leaves); with none, nothing
+extra runs. While it does, a second sandboxed `ffmpeg` remuxes slot A's
+MPEG-TS, without transcoding, into Matroska blocks. Thermal frames are copied
+from the publisher's Clusters with their BlockAdditional telemetry unchanged.
+
+- Access is by the entry's viewer password (`?pw=...`), or open viewing when
+  none is set. A viewer token names one slot and is not accepted.
+- One pair per entry at a time, with at most 8 viewers. While the pair has
+  viewers, requests for another pair receive HTTP `409`. Over `wss://`, the
+  upgrade happens first, so a refused request closes the WebSocket.
+- The stream starts once both slots are publishing. Until then a WebSocket
+  viewer waits; an HTTP viewer waits up to 5 seconds, then gets `503`.
+- Each frame is its own Cluster. Cluster timestamps are milliseconds on the
+  proxy's clock and strictly increasing; they order and pace the stream but do
+  not align the two tracks exactly. Use the camera's time in each frame's
+  metadata for that.
+- Info carries a random SegmentUID for each run of the combined stream, so a
+  reconnecting viewer can tell a continuation from a new stream.
+- A viewer starts at the newest RGB keyframe. If either publisher stops, its
+  track goes quiet and the other continues; when it returns with the same
+  format it carries on (RGB from a keyframe). A changed format ends the
+  combined stream and its viewers reconnect to a new one.
+- RGB with B-pictures is not carried; the thermal track still is.
+- The combined stream is not recorded. Each slot's own **record** option is
+  unaffected, as are the slots' own viewers.
+
+With a live viewer configured (`"live_viewer"`, as for raw thermal above), the
+web video page links to the combined stream when the entry has a video slot
+and a raw thermal slot publishing: the first of each.
