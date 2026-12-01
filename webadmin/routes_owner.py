@@ -1,5 +1,6 @@
 """Self-service routes for an owner editing their own entry."""
-from flask import Blueprint, abort, flash, redirect, render_template, url_for
+from flask import (Blueprint, abort, flash, redirect, render_template, request,
+                   url_for)
 
 import keydb_lib
 
@@ -106,17 +107,21 @@ def me():
             from flask import session
             session.clear()
             return redirect(url_for('auth.login'))
-        # populate form defaults from current state
-        form.name.data = ke.name
-        form.bidi_sign.data = bool(ke.flags & keydb_lib.FLAG_BIDI_SIGN)
-        form.tlog_enabled.data = bool(ke.flags & keydb_lib.FLAG_TLOG)
-        form.binlog_enabled.data = bool(ke.flags & keydb_lib.FLAG_BINLOG)
-        form.log_retention_days.data = ke.log_retention_days
-        form.log_access.data = ke.log_access()
-        form.fc_sysid.data = ke.fc_sysid
-        form.tz_offset_hours.data = ke.tz_offset_hours
-        form.use_tz.data = bool(ke.flags & keydb_lib.FLAG_USE_TZ)
-        videoform.populate(form, ke, db)
+        # A POST that failed validation re-renders what was submitted.
+        if request.method != 'POST':
+            # populate form defaults from current state
+            form.name.data = ke.name
+            form.bidi_sign.data = bool(ke.flags & keydb_lib.FLAG_BIDI_SIGN)
+            form.tlog_enabled.data = bool(ke.flags & keydb_lib.FLAG_TLOG)
+            form.binlog_enabled.data = bool(ke.flags & keydb_lib.FLAG_BINLOG)
+            form.log_retention_days.data = ke.log_retention_days
+            form.log_access.data = ke.log_access()
+            form.fc_sysid.data = ke.fc_sysid
+            form.tz_offset_hours.data = ke.tz_offset_hours
+            form.use_tz.data = bool(ke.flags & keydb_lib.FLAG_USE_TZ)
+            videoform.populate(form, ke, db)
+        else:
+            videoform.fill_unsubmitted(form, ke, db)
     active = conn_db.list_for_port2(port2)
     return render_template('owner.html', form=form, entry=ke, active=active,
                            kill_form=KillForm())

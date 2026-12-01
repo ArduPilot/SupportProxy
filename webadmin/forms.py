@@ -30,13 +30,14 @@ _CURRENT_PW_KW = {'autocomplete': 'current-password', 'spellcheck': 'false',
                   'autocorrect': 'off', 'autocapitalize': 'off'}
 
 
-# Video ports are allocated by an admin, like port1 -- they share one
-# global listening-port namespace, so letting every owner pick their own
-# invites collisions and squatting. Owners control everything else about
-# their video.
+# Owners allocate their own video ports. Ports share one listening-port
+# namespace, so every choice is checked against the whole database, and a
+# new owner-chosen port must come from the video range (see videoform).
 VIDEO_PORT_MIN = 1024
 VIDEO_PORT_MAX = 65535
 VIDEO_MAX_GRACE_S = 3600
+# Owner cap on the video disk budget; the server default is the same 4 GB.
+OWNER_MAX_VIDEO_QUOTA_MB = 4096
 
 
 # Help text shared by the owner and admin edit forms, so the two copies
@@ -52,10 +53,12 @@ _D_TLOG = ('Write a .tlog of the MAVLink stream to '
 _D_BINLOG = ('Pull the flight controller\'s dataflash .bin log over the '
              'MAVLink link. The firmware must have the MAVLink bit set '
              'in its LOG_BACKEND_TYPE parameter or nothing arrives.')
-_D_RETENTION = ('The cleanup pass deletes .tlog and .bin files older than '
-                'this. 0 keeps them forever. Fractional days are allowed. '
-                'Video recordings are covered by their own disk budget, '
-                'not by this.')
+_D_RETENTION = ('The cleanup pass deletes .tlog, .bin and video recordings '
+                'older than this. 0 keeps them forever. Fractional days are '
+                'allowed. Video is also bounded by its own disk budget.')
+_D_VIDEO_QUOTA = ('Oldest recordings are deleted once this entry\'s video '
+                  'exceeds the budget. Kept separate from the tlog/bin '
+                  'budget so video can never evict telemetry.')
 _D_LOG_ACCESS = ('Controls read-only access to this entry\'s log browser and '
                  'downloads. Private allows only this entry\'s owner and '
                  'server admins. Login Required also allows any user with a '
@@ -90,7 +93,7 @@ def _log_access_field():
 
 
 class _VideoOwnerFields:
-    """Video settings an owner may change. Ports are admin-only."""
+    """Video settings an owner may change, ports included."""
     video_enabled = BooleanField(
         'Enable video proxying for this entry',
         description='Binds this entry\'s video ports and accepts a '
@@ -134,11 +137,55 @@ class _VideoOwnerFields:
                     'through a telemetry outage instead of being cut by a '
                     'link flap. 0 uses the default of %d seconds.' % 60,
         validators=[Optional(), NumberRange(min=0, max=VIDEO_MAX_GRACE_S)])
+    # How many slots this entry uses. Most entries want one camera, so
+    # showing every set of ports and per-slot options by default is
+    # noise; this drives which slots the page shows at all.
+    video_port_count = SelectField(
+        'Number of video ports',
+        description='One port carries one stream, so allocate one per '
+                    'camera. Slots you do not use are hidden.',
+        choices=[(n, str(n))
+                 for n in range(1, keydb_lib.MAX_VIDEO_PORTS + 1)],
+        coerce=int, default=1)
+    video_port_1 = IntegerField(
+        'Video port 1',
+        description='Publish to this port and viewers connect to it. '
+                    'Suggested value is the next free port; it must not '
+                    'clash with any other entry\'s ports. A new port an '
+                    'owner chooses must be %d or above.'
+                    % keydb_lib.VIDEO_PORT_BASE,
+        validators=[Optional(), NumberRange(min=VIDEO_PORT_MIN,
+                                            max=VIDEO_PORT_MAX)])
+    video_port_2 = IntegerField(
+        'Video port 2',
+        description='Second camera. One port carries exactly one stream.',
+        validators=[Optional(), NumberRange(min=VIDEO_PORT_MIN,
+                                            max=VIDEO_PORT_MAX)])
+    video_port_3 = IntegerField(
+        'Video port 3',
+        description='Third camera. One port carries exactly one stream.',
+        validators=[Optional(), NumberRange(min=VIDEO_PORT_MIN,
+                                            max=VIDEO_PORT_MAX)])
+    video_port_4 = IntegerField(
+        'Video port 4',
+        description='Fourth camera. One port carries exactly one stream.',
+        validators=[Optional(), NumberRange(min=VIDEO_PORT_MIN,
+                                            max=VIDEO_PORT_MAX)])
+    video_port_5 = IntegerField(
+        'Video port 5',
+        description='Fifth camera. One port carries exactly one stream.',
+        validators=[Optional(), NumberRange(min=VIDEO_PORT_MIN,
+                                            max=VIDEO_PORT_MAX)])
+    video_quota_mb = IntegerField(
+        'Video disk budget (MB)',
+        description=_D_VIDEO_QUOTA + ' Up to %d MB; ask an admin for '
+                    'more.' % OWNER_MAX_VIDEO_QUOTA_MB,
+        # cap enforced in videoform.apply, which keeps a larger budget
+        # an admin already granted
+        validators=[Optional(), NumberRange(min=0)])
     # Per-slot options. Flat fields rather than a FieldList to match the
     # rest of this module and keep the templates simple.
-    # RTMP publish path per slot. Owner-settable like the other
-    # per-slot options: it describes what the camera is configured to
-    # send, not an allocation the admin controls.
+    # RTMP publish path per slot: what the camera is configured to send.
     video_rtmp_1 = StringField(
         'Slot 1 RTMP path',
         description='Optional. The App Name and Stream ID set on the '
@@ -200,50 +247,10 @@ class _VideoOwnerFields:
 
 
 class _VideoAdminFields(_VideoOwnerFields):
-    """Adds the port allocation and the disk budget."""
-    # How many slots this entry uses. Most entries want one camera, so
-    # showing every set of ports and per-slot options by default is
-    # noise; this drives which slots the page shows at all.
-    video_port_count = SelectField(
-        'Number of video ports',
-        description='One port carries one stream, so allocate one per '
-                    'camera. Slots you do not use are hidden.',
-        choices=[(n, str(n))
-                 for n in range(1, keydb_lib.MAX_VIDEO_PORTS + 1)],
-        coerce=int, default=1)
-    video_port_1 = IntegerField(
-        'Video port 1',
-        description='Publish to this port and viewers connect to it. '
-                    'Suggested value is the next free port; it must not '
-                    'clash with any other entry\'s ports.',
-        validators=[Optional(), NumberRange(min=VIDEO_PORT_MIN,
-                                            max=VIDEO_PORT_MAX)])
-    video_port_2 = IntegerField(
-        'Video port 2',
-        description='Second camera. One port carries exactly one stream.',
-        validators=[Optional(), NumberRange(min=VIDEO_PORT_MIN,
-                                            max=VIDEO_PORT_MAX)])
-    video_port_3 = IntegerField(
-        'Video port 3',
-        description='Third camera. One port carries exactly one stream.',
-        validators=[Optional(), NumberRange(min=VIDEO_PORT_MIN,
-                                            max=VIDEO_PORT_MAX)])
-    video_port_4 = IntegerField(
-        'Video port 4',
-        description='Fourth camera. One port carries exactly one stream.',
-        validators=[Optional(), NumberRange(min=VIDEO_PORT_MIN,
-                                            max=VIDEO_PORT_MAX)])
-    video_port_5 = IntegerField(
-        'Video port 5',
-        description='Fifth camera. One port carries exactly one stream.',
-        validators=[Optional(), NumberRange(min=VIDEO_PORT_MIN,
-                                            max=VIDEO_PORT_MAX)])
+    """Lifts the owner cap on the disk budget."""
     video_quota_mb = IntegerField(
         'Video disk budget (MB)',
-        description='Oldest recordings are deleted once this entry\'s '
-                    'video exceeds the budget. Kept separate from the '
-                    'tlog/bin budget so video can never evict telemetry. '
-                    '0 uses the server default.',
+        description=_D_VIDEO_QUOTA + ' 0 uses the server default.',
         validators=[Optional(), NumberRange(min=0)])
 
 
@@ -312,7 +319,8 @@ class OwnerEditForm(FlaskForm, _VideoOwnerFields):
 
 
 class AdminEditForm(FlaskForm, _VideoAdminFields):
-    """Admin form: same as owner plus port1, video ports and admin flag."""
+    """Admin form: same as owner plus port1, the admin flag and uncapped
+    retention and video budget."""
     name = StringField(
         'Display name',
         description='Free-text label shown in the entry list and the '

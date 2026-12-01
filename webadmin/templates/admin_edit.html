@@ -29,7 +29,7 @@
   {{ check(form.reset_timestamp) }}
   <div>{{ form.submit() }}</div>
   {% for field, errors in form.errors.items() %}
-    {% for e in errors %}<div class="flash flash-error">{{ field }}: {{ e }}</div>{% endfor %}
+    {% for e in errors %}<div class="flash flash-error form-error">{{ field }}: {{ e }}</div>{% endfor %}
   {% endfor %}
 </form>
 <h3>Delete entry</h3>

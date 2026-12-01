@@ -53,8 +53,10 @@ Video is deliberately independent of the MAVLink session: it survives a
 telemetry dropout, and with a publish password it needs no MAVLink at
 all.
 
-**Ports.** Up to five per entry, allocated by an admin from the web UI
-(suggested from 40001). Each carries one stream, on TCP and UDP.
+**Ports.** Up to five per entry, allocated by the entry's owner or an
+admin from the web UI (suggested from 40001). A port an owner picks must
+be 40001 or above; admins can pick any free port. Each carries one
+stream, on TCP and UDP.
 **These are public listening ports and must be open in the firewall.**
 
 **Publishing.**
@@ -212,8 +214,11 @@ reverse proxy in front of `/watch/`: segments are marked cacheable for a
 minute, and everyone given the same link requests the same URLs.
 
 **Disk.** Video has its own budget, separate from telemetry, so a busy
-camera can never evict a user's tlogs. Set it per entry in the web UI;
-a free-space floor stops recording before the disk fills.
+camera can never evict a user's tlogs. Set it per entry in the web UI:
+turning video on starts an entry at 1 GB, owners can go up to 4 GB, and
+only an admin can set more. Turning video or recording on also sets the
+entry's retention to 7 days if it was "keep forever". A free-space floor
+stops recording before the disk fills.
 
 **Log rotation.** The daemon's own log is not rotated by default.
 Install the supplied config once, as root:

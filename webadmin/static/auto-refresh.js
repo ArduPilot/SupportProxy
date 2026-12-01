@@ -15,7 +15,8 @@
   the owner /me page, which has both an edit form and a live
   connections table — isn't clobbered before the user can submit.
   Once the form is saved (full page reload) or reset, refreshing
-  resumes.
+  resumes. It is also skipped while a rejected save's validation
+  errors are shown, since a refresh would replace them.
 
   Helper scripts that need to re-process freshly-injected content
   (localtime.js, password-toggle.js) listen for the 'pageupdate'
@@ -74,6 +75,11 @@
         }
         if (document.hidden) {
             // Don't waste cycles when the tab isn't visible.
+            return;
+        }
+        if (document.querySelector('main .form-error')) {
+            // A rejected save is showing what was submitted and why; a
+            // refresh would replace both with the stored values.
             return;
         }
         if (mainFormDirty()) {
