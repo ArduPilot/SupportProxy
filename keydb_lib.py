@@ -75,6 +75,9 @@ FLAG_NAMES = {
 }
 
 DEFAULT_LOG_RETENTION_DAYS = 7.0
+# Per-entry video disk budget the web UI seeds when video is turned on,
+# so an entry does not start on the larger server-wide default.
+DEFAULT_VIDEO_QUOTA_MB = 1024
 RESERVED_WORDS = 12
 RESERVED2_WORDS = 9
 
@@ -602,13 +605,15 @@ def ports_in_use(db, exclude_port2=None):
     return used
 
 
-def suggest_video_ports(db, ke, count, keep=None):
+def suggest_video_ports(db, ke, count, keep=None, avoid=None):
     """Pick `count` free video ports for `ke`, counting up from
     VIDEO_PORT_BASE.
 
     `keep` is the entry's current ports; an already-allocated slot keeps
     its port rather than being renumbered, so opening the edit page and
     saving it does not silently move a running stream to a new port.
+    `avoid(port)`, if given, rules out further ports, e.g. ones another
+    service on the host holds.
     Returns a MAX_VIDEO_PORTS-long list, 0 for slots beyond `count`.
     """
     keep = list(keep or [])
@@ -628,7 +633,8 @@ def suggest_video_ports(db, ke, count, keep=None):
         if keep[slot]:
             out.append(keep[slot])
             continue
-        while nxt in used and nxt <= VIDEO_PORT_MAX:
+        while nxt <= VIDEO_PORT_MAX and (
+                nxt in used or (avoid is not None and avoid(nxt))):
             nxt += 1
         if nxt > VIDEO_PORT_MAX:
             # Nothing free above the base. Leave it for the operator to
@@ -728,6 +734,15 @@ def _flag_bit(flag_name):
         raise CLIError("Unknown flag '%s'. Known: %s"
                        % (flag_name, ', '.join(sorted(FLAG_NAMES))))
     return FLAG_NAMES[flag_name]
+
+
+def seed_video_defaults(ke):
+    """Give an entry turning video on a bounded disk budget and retention
+    (recordings share the log retention), unless already set."""
+    if ke.video_quota_mb == 0:
+        ke.video_quota_mb = DEFAULT_VIDEO_QUOTA_MB
+    if ke.log_retention_days == 0.0:
+        ke.log_retention_days = DEFAULT_LOG_RETENTION_DAYS
 
 
 def set_flag(db, port2, flag_name):
