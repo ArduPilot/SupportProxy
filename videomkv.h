@@ -13,6 +13,14 @@ public:
     bool failed = false;
     std::string prefix;
     std::function<void(const uint8_t *, size_t)> cluster;
+    // a second listener, independent of the recorder's
+    std::function<void(const uint8_t *, size_t)> tap;
+    // For a stream made here (the mux): no input is scanned.
+    void mux_begin(const std::string &head) {
+        matroska = true; prefix = head; have_anchor = false;
+    }
+    void mux_anchor(uint64_t at) { anchor = at; have_anchor = true; }
+    void mux_no_anchor(void) { have_anchor = false; }
     // The HLS sequence has to keep rising across publishers.
     void reset() {
         uint32_t next_seq = 0, epoch = 0;
@@ -20,6 +28,7 @@ public:
         *this = VideoScanner();
         hls_resume(next_seq, epoch);
     }
+    bool tracks_complete() const { return stage == 4 && !failed; }
     bool join_offset(uint64_t &out) const {
         if (!matroska) return TSScanner::join_offset(out);
         out = anchor;
@@ -57,6 +66,7 @@ public:
                 anchor = offset;
                 have_anchor = true;
                 if (cluster) cluster(pending.data(), total);
+                if (tap) tap(pending.data(), total);
             }
             pending.erase(pending.begin(), pending.begin()+total);
             offset += total;

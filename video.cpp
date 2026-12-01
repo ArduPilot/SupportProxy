@@ -38,6 +38,7 @@
 #include "videortmp.h"
 #include "videortsp.h"
 #include "videoview.h"
+#include "videomux.h"
 
 #define VIDEO_MAX_EPOLL_EVENTS 64
 
@@ -290,12 +291,18 @@ static rtp_codec_t rtp_codec_hint(const uint8_t *p, size_t n)
     }
 }
 
-class VideoChild {
+class VideoChild : public VideoMuxGate {
 public:
     VideoChild(int port2, int ready_fd, VideoHlsMark *mark) :
         port2_(port2), ready_fd_(ready_fd), mark_(mark), auth_(port2) {}
 
     void run(void) __attribute__((noreturn));
+
+    int mux_open(int slot, int a, int b) override;
+    const VideoRing &mux_ring(void) const override { return mux_.ring(); }
+    const VideoScanner &mux_scanner(void) const override {
+        return mux_.scanner();
+    }
 
 private:
     int port2_;
@@ -306,7 +313,14 @@ private:
     Slot slots_[KEY_MAX_VIDEO_PORTS];
     int epfd_ = -1;
     time_t last_tick_ = 0;
+    // The entry's combined stream, while it has viewers.
+    VideoMux mux_;
 
+    unsigned mux_viewers(void) const;
+    void mux_slot_reset(int idx);
+    void pump_mux(time_t now);
+    bool mux_wrong_format(int a, int b) const;
+    void end_mux(const char *why);
     bool load_entry(void);
     int bind_slots(void);
     void signal_ready(int err);
@@ -722,6 +736,7 @@ void VideoChild::handle_tcp(Slot &s, int idx)
                port2_, idx, addr_to_str(from));
         return;
     }
+    s.viewers[free_slot].set_mux_gate(this);
     s.viewers[free_slot].start(fd, port2_, uint32_t(from.sin_addr.s_addr),
                                from.sin_port, now);
     s.viewer_events[free_slot] = 0;
@@ -744,6 +759,8 @@ void VideoChild::latch_publisher(Slot &s, int idx, time_t now)
     s.pub_bytes = 0;
     s.ring.init(video_ring_bytes());
     s.scanner.reset();
+    // the ring's offsets start again, whether or not a stream was ended
+    mux_slot_reset(idx);
     s.rec.set_matroska(false);
     s.had_anchor = false;
     s.reset_rtp();
@@ -799,6 +816,11 @@ void VideoChild::handle_mkv(Slot &s, int idx, int fd,
             if (!s.rec.write(reinterpret_cast<const uint8_t *>(header.data()), header.size(), t)) return;
         }
         s.rec.write(data, length, t);
+    };
+    s.scanner.tap = [this, &s, idx](const uint8_t *data, size_t length) {
+        if (mux_.active() && mux_.slot_b() == idx) {
+            mux_.thermal_cluster(s.scanner.prefix, data, length);
+        }
     };
     struct epoll_event ev {}; ev.events = EPOLLIN | EPOLLRDHUP; ev.data.fd = fd;
     epoll_ctl(epfd_, EPOLL_CTL_ADD, fd, &ev);
@@ -1657,11 +1679,13 @@ void VideoChild::end_stream(Slot &s, int idx, const char *why)
     note_hls_mark();
     for (int v = 0; v < VIDEO_MAX_VIEWERS; v++) {
         VideoViewer &vw = s.viewers[v];
-        if (vw.active()) {
+        // a combined stream carries on with its other track
+        if (vw.active() && !vw.mux()) {
             vw.set_drop_reason(why);
             drop_viewer(s, idx, vw);
         }
     }
+    mux_slot_reset(idx);
     // Not just reset: an idle slot has no use for its ring, and the
     // README promises it is held only while a publisher is present.
     s.ring.release();
@@ -1708,6 +1732,15 @@ void VideoChild::pump_viewers(Slot &s, int idx, time_t now)
             drop_viewer(s, idx, vw);
             continue;
         }
+        if (vw.mux_waiting()) {
+            if (!vw.mux_wait_pump(ke_, idx, now)) {
+                drop_viewer(s, idx, vw);
+                continue;
+            }
+            if (vw.mux_waiting()) {
+                continue;
+            }
+        }
         if (vw.state() == VV_DETECT && vw.kind() == VVK_WS) {
             if (!vw.begin_ws_pump(ke_, idx, s.ring, s.scanner, now)) {
                 drop_viewer(s, idx, vw);
@@ -1732,6 +1765,110 @@ void VideoChild::pump_viewers(Slot &s, int idx, time_t now)
             continue;
         }
         epoll_sync_viewer(vw, s.viewer_events[v]);
+    }
+}
+
+// A slot's stream ended, or a new one is starting.
+void VideoChild::mux_slot_reset(int idx)
+{
+    if (mux_.active() && mux_.slot_a() == idx) {
+        // The remuxer's last few frames go with it, as a slot's own
+        // viewers lose what they had not yet been sent (end_stream).
+        mux_.rgb_ended();
+    }
+    if (mux_.active() && mux_.slot_b() == idx) {
+        mux_.thermal_ended();
+    }
+}
+
+unsigned VideoChild::mux_viewers(void) const
+{
+    unsigned n = 0;
+    for (int i = 0; i < KEY_MAX_VIDEO_PORTS; i++) {
+        for (int v = 0; v < VIDEO_MAX_VIEWERS; v++) {
+            n += slots_[i].viewers[v].active() && slots_[i].viewers[v].mux();
+        }
+    }
+    return n;
+}
+
+bool VideoChild::mux_wrong_format(int a, int b) const
+{
+    return (slots_[a].has_pub && slots_[a].scanner.matroska)
+        || (slots_[b].has_pub && !slots_[b].scanner.matroska);
+}
+
+/*
+  A viewer on slot `slot` asks for /mux/a,b: slot a's MPEG-TS and slot
+  b's Matroska. One pair per entry at a time.
+ */
+int VideoChild::mux_open(int slot, int a, int b)
+{
+    a--;
+    b--;
+    if (a != slot || a == b || b < 0 || b >= KEY_MAX_VIDEO_PORTS
+        || slots_[b].port == 0) {
+        return 404;
+    }
+    // the pair the wrong way round would never start
+    if (mux_wrong_format(a, b)) {
+        return 404;
+    }
+    if (mux_.active() && (mux_.slot_a() != a || mux_.slot_b() != b)) {
+        // the asker is counted: anyone else is watching the other pair
+        if (mux_viewers() > 1) {
+            return 409;
+        }
+        mux_.end();
+    }
+    // the asking viewer is already counted
+    if (mux_viewers() > VIDEO_MUX_MAX_VIEWERS) {
+        return 503;
+    }
+    const time_t now = time(nullptr);
+    if (!mux_.active()) {
+        mux_.begin(port2_, epfd_, a, b, now);
+    }
+    mux_.note_viewers(1, now);
+    return 0;
+}
+
+void VideoChild::end_mux(const char *why)
+{
+    for (int i = 0; i < KEY_MAX_VIDEO_PORTS; i++) {
+        Slot &s = slots_[i];
+        for (int v = 0; v < VIDEO_MAX_VIEWERS; v++) {
+            VideoViewer &vw = s.viewers[v];
+            if (vw.active() && vw.mux()) {
+                vw.set_drop_reason(why);
+                drop_viewer(s, i, vw);
+            }
+        }
+    }
+    mux_.end();
+}
+
+void VideoChild::pump_mux(time_t now)
+{
+    if (!mux_.active()) {
+        return;
+    }
+    mux_.note_viewers(mux_viewers(), now);
+    if (mux_.changed() || mux_wrong_format(mux_.slot_a(), mux_.slot_b())) {
+        end_mux("stream format changed");
+        return;
+    }
+    if (mux_.idle(now)) {
+        end_mux("no viewers");
+        return;
+    }
+    Slot &a = slots_[mux_.slot_a()];
+    if (a.has_pub) {
+        mux_.pump_rgb(a.ring, a.scanner, now);
+    }
+    const Slot &b = slots_[mux_.slot_b()];
+    if (b.has_pub && b.scanner.tracks_complete()) {
+        mux_.thermal_head(b.scanner.prefix);
     }
 }
 
@@ -1897,6 +2034,7 @@ void VideoChild::tick(time_t now)
                unsigned(s.scanner.video_stream_type()),
                can_join ? "ready" : "waiting");
     }
+    mux_.tick(now);
     write_conn_rows(now);
     last_tick_ = now;
 }
@@ -1960,8 +2098,12 @@ void VideoChild::run(void)
             break;
         }
         const time_t evnow = time(nullptr);
+        mux_.events_fetched();
         for (int e = 0; e < nev; e++) {
             const int fd = events[e].data.fd;
+            if (mux_.stale_event(fd)) {
+                continue;
+            }
             bool matched = false;
             for (int i = 0; i < KEY_MAX_VIDEO_PORTS && !matched; i++) {
                 if (slots_[i].udp_fd == fd) {
@@ -2024,6 +2166,14 @@ void VideoChild::run(void)
             if (matched) {
                 continue;
             }
+            if (mux_.out_fd() == fd) {
+                mux_.on_output(evnow);
+                continue;
+            }
+            if (mux_.in_fd() == fd) {
+                // room in the remuxer's pipe: pump_mux() below feeds it
+                continue;
+            }
             // a viewer socket
             for (int i = 0; i < KEY_MAX_VIDEO_PORTS && !matched; i++) {
                 Slot &s = slots_[i];
@@ -2062,6 +2212,8 @@ void VideoChild::run(void)
         // ring data has no fd event of its own, and a viewer whose
         // socket had room all along would otherwise never be fed.
         const time_t now = time(nullptr);
+        // before the viewers, so they get what it adds on this pass
+        pump_mux(now);
         for (int i = 0; i < KEY_MAX_VIDEO_PORTS; i++) {
             if (slots_[i].udp_fd != -1 || slots_[i].tcp_fd != -1) {
                 pump_viewers(slots_[i], i, now);

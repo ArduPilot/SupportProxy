@@ -25,6 +25,7 @@
 #include "keydb.h"
 #include "videostream.h"
 #include "videomkv.h"
+#include "videomux.h"
 #include "videortspview.h"
 
 // Per-slot viewer cap. The limit that bites first is egress bandwidth,
@@ -95,6 +96,15 @@ public:
         return fd;
     }
     bool active(void) const { return fd_ >= 0; }
+
+    // Where a /mux/A,B request is taken. Set once, before start().
+    void set_mux_gate(VideoMuxGate *gate) { gate_ = gate; }
+    // Watching the entry's combined stream, not this slot's.
+    bool mux(void) const { return mux_; }
+    // An HTTP viewer of a combined stream that has no join point yet.
+    bool mux_waiting(void) const { return mux_wait_; }
+    // Start it once there is one, or refuse it after VIDEO_MUX_HTTP_WAIT_S.
+    bool mux_wait_pump(const struct KeyEntry &ke, int slot, time_t now);
     int fd(void) const { return fd_; }
 
     // Readable: consume the request. Returns false if the viewer should
@@ -105,7 +115,7 @@ public:
 
     // Writable (or just a poll tick): push bytes. Returns false when the
     // viewer should be dropped.
-    bool on_writable(const VideoRing &ring, time_t now);
+    bool on_writable(const VideoRing &slot_ring, time_t now);
 
     // Called when the detect deadline passes with nothing received.
     bool detect_timeout(const struct KeyEntry &ke, int slot,
@@ -199,6 +209,12 @@ private:
     std::string token_;          // the viewer token that admitted us, if any
     time_t token_checked_ = 0;
     const char *drop_reason_ = "";
+    VideoMuxGate *gate_ = nullptr;
+    bool mux_ = false;
+    bool mux_wait_ = false;
+    time_t mux_wait_since_ = 0;
+    // 0, or the status that refuses this viewer the combined stream
+    int mux_open(int slot, int a, int b);
 
     bool begin_stream(const struct KeyEntry &ke, int slot,
                       const VideoRing &ring, const VideoScanner &scanner,

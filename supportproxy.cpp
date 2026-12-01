@@ -46,6 +46,7 @@
 #include "video.h"
 #include "videots.h"
 #include "videostream.h"
+#include "videomux.h"
 
 #include <vector>
 
@@ -1632,6 +1633,14 @@ int main(int argc, char *argv[])
             const unsigned iters = argc > 2 ? unsigned(atoi(argv[2])) : 2000;
             const uint32_t seed = argc > 3 ? uint32_t(atoi(argv[3])) : 1;
             rc = videots_fuzz(iters, seed);
+        }
+        if (rc == 0) {
+            rc = videomux_selftest();
+        }
+        if (rc == 0) {
+            const unsigned iters = argc > 2 ? unsigned(atoi(argv[2])) : 2000;
+            const uint32_t seed = argc > 3 ? uint32_t(atoi(argv[3])) : 1;
+            rc = videomux_fuzz(iters, seed);
         }
         return rc;
     }
