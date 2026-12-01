@@ -33,8 +33,8 @@ def _viewer_host():
     return request.host.split(':')[0]
 
 
-def _live_viewer_link(host, port):
-    """Link that opens a raw thermal slot in the live web viewer, or None.
+def _live_viewer_link(host, port, path='/'):
+    """Link that opens a video port's stream in the live web viewer, or None.
 
     The viewer connects to the video port's TLS WebSocket itself, so the
     link carries only the address: a viewer password is typed there.
@@ -47,7 +47,7 @@ def _live_viewer_link(host, port):
     if parts.scheme not in ('http', 'https'):
         return None
     # in the query, ahead of any fragment the configured URL carries
-    live = 'live=' + quote('wss://%s:%d/' % (host, port), safe='')
+    live = 'live=' + quote('wss://%s:%d%s' % (host, port, path), safe='')
     query = parts.query + '&' + live if parts.query else live
     return urlunsplit(parts._replace(query=query))
 
@@ -131,11 +131,25 @@ def index():
         if not ke.fetch(db):
             abort(404)
 
-        raw_slots = {c.stream_idx for c in connections.list_for_port2(port2)
-                     if c.role == conntdb_lib.CONN_ROLE_VIDEO_PUB and
-                     c.app_proto == conntdb_lib.CONN_APP_MATROSKA}
+        pubs = [c for c in connections.list_for_port2(port2)
+                if c.role == conntdb_lib.CONN_ROLE_VIDEO_PUB]
+        raw_slots = {c.stream_idx for c in pubs
+                     if c.app_proto == conntdb_lib.CONN_APP_MATROSKA}
+        video_slots = {c.stream_idx for c in pubs} - raw_slots
         slots = []
         host = _viewer_host()
+        ports = dict(ke.active_video_ports())
+        # The proxy combines a video slot and a raw thermal slot into one
+        # two-track stream: offer the first of each that is publishing.
+        mux = None
+        video = min((s for s in video_slots if s in ports), default=None)
+        raw = min((s for s in raw_slots if s in ports), default=None)
+        if video is not None and raw is not None:
+            url = _live_viewer_link(host, ports[video],
+                                    '/mux/%d,%d' % (video + 1, raw + 1))
+            if url:
+                mux = {'url': url, 'video': video + 1, 'raw': raw + 1,
+                       'needs_password': ke.video_viewer_pass_set()}
         for slot, port in ke.active_video_ports():
             slots.append({
                 'slot': slot,
@@ -154,6 +168,7 @@ def index():
         entry=ke,
         port2=port2,
         slots=slots,
+        mux=mux,
         host=host,
         enabled=ke.video_enabled(),
         # Carries ?port2= so an admin watching someone else's stream
