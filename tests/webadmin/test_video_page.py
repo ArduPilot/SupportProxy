@@ -584,13 +584,15 @@ def _fresh_hls_slots(monkeypatch):
 class _FakeVideoChild:
     """Answers the two requests the watch page proxies, on a free port."""
 
-    def __init__(self, playlist_status=200, truncate_segment=False):
+    def __init__(self, playlist_status=200, truncate_segment=False,
+                 foreign=False):
         import http.server
         import threading
         outer = self
         outer.requests = []
         outer.playlist_status = playlist_status
         outer.truncate_segment = truncate_segment
+        outer.foreign = foreign
 
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -598,11 +600,14 @@ class _FakeVideoChild:
 
             def do_GET(self):
                 outer.requests.append(self.path)
-                if self.path.startswith('/v1.m3u8') and outer.playlist_status == 200:
+                if outer.foreign:
+                    # 'G' passes a one-byte check; the next sync byte must not
+                    body, code = b'GET? some other service' + b'.' * 400, 200
+                elif self.path.startswith('/v1.m3u8') and outer.playlist_status == 200:
                     body = b'#EXTM3U\n#EXTINF:2.0,\nv1-5-1.ts?t=12.abc\n'
                     code = 200
                 elif self.path.startswith('/v1-5-7.ts'):
-                    body, code = b'\x47' + b'\0' * 187, 200
+                    body, code = (b'\x47' + b'\0' * 187) * 3, 200
                 else:
                     body, code = b'no\n', 503
                 self.send_response(code)
@@ -813,6 +818,23 @@ class TestShareLink:
             assert videotoken.verify(ke.secret_key, ALICE_PORT2, 0, up_tok)
             # a segment for another slot's number is refused
             assert c.get(base + 'v2-5-7.ts').status_code == 404
+        finally:
+            up.close()
+
+    def test_hls_relays_nothing_but_hls(self, app, keydb_path):
+        """Owners pick their ports; another service answering on one
+        must not be relayed to viewers."""
+        up = _FakeVideoChild(foreign=True)
+        try:
+            _enable_video(keydb_path, ALICE_PORT2, ports=(up.port,))
+            ke = fetch_entry(keydb_path, ALICE_PORT2)
+            tok = videotoken.mint_share(ke.secret_key, ALICE_PORT2, 0, 3600)
+            base = '/watch/%d/0/%s/' % (ALICE_PORT2, tok)
+            c = app.test_client()
+            for path in ('index.m3u8', 'v1-5-7.ts'):
+                r = c.get(base + path)
+                assert r.status_code == 503
+                assert b'other service' not in r.get_data()
         finally:
             up.close()
 

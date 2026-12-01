@@ -105,8 +105,7 @@ class TestTooltipsRender:
         assert 'keeps them forever' in html        # retention
         assert 'replays' in html                   # reset timestamp
 
-    def test_the_whole_row_is_the_target_not_a_marker(self, client,
-                                                       keydb_path):
+    def test_no_question_mark_marker(self, client, keydb_path):
         """Aiming at a one-em "?" to read a sentence is more work than
         the sentence is worth."""
         login_as(client, BOB_PORT1, BOB_PASS)
@@ -115,12 +114,29 @@ class TestTooltipsRender:
         assert '>?<' not in html
 
     def test_reachable_without_a_pointer(self, client, keydb_path):
-        """Focusing the input is what shows it for keyboard users, and
-        aria-describedby ties the text to the control."""
+        """aria-describedby ties the text to the control, so a screen
+        reader announces it on focus without the tip covering anything."""
         login_as(client, BOB_PORT1, BOB_PASS)
         html = client.get('/admin/%d' % ALICE_PORT2).get_data(as_text=True)
         assert 'aria-describedby=' in html
-        assert ':focus-within' in _css_rules(client)
+
+    def test_slot_option_text_is_a_label(self, client, keydb_path):
+        """The option text is the hover cue, and clicking it toggles the
+        box."""
+        login_as(client, BOB_PORT1, BOB_PASS)
+        html = client.get('/admin/%d' % ALICE_PORT2).get_data(as_text=True)
+        assert '<label for="video_srt_1">SRT</label>' in html
+        assert '<label for="video_rtmp_1">RTMP</label>' in html
+
+    def test_slot_controls_are_described(self, client, keydb_path):
+        """The hand-written slot tips reach screen readers on focus."""
+        login_as(client, BOB_PORT1, BOB_PASS)
+        html = client.get('/admin/%d' % ALICE_PORT2).get_data(as_text=True)
+        for name in ('srt', 'record', 'rawtcp', 'sessok', 'openpub',
+                     'rtmp', 'port'):
+            fid = 'video_%s_1' % name
+            assert 'aria-describedby="%s-tip"' % fid in html, fid
+            assert 'id="%s-tip"' % fid in html, fid
 
     def test_video_slot_options_are_documented_in_the_template(
             self, client, keydb_path):
@@ -195,25 +211,23 @@ def _css_rules(client):
 
 
 class TestStylesheet:
-    def test_tip_rules_are_present(self, client):
+    def test_the_label_is_the_target(self, client):
+        """The tip drops over the rows below, so it must come from the
+        label only: shown for the whole row, or on focus, it sat over the
+        next field while an input was being filled in."""
         css = _css_rules(client)
-        assert '.field:hover > .tip' in css
-        assert ':focus' in css, 'tooltip must open on keyboard focus'
-
-    def test_row_selector_is_direct_child_only(self, client):
-        """The per-slot video row holds several separately documented
-        checkboxes; a descendant selector would throw all of their
-        tooltips up at once when the row is hovered."""
-        css = _css_rules(client)
-        assert '.field:hover > .tip' in css
-        assert '.field:hover .tip' not in css.replace('.field:hover > .tip', '')
+        assert '.field > label:hover ~ .tip' in css
+        assert '.opt > label:hover ~ .tip' in css
+        assert '.field:hover' not in css
+        assert '.opt:hover' not in css
+        assert ':focus-within' not in css
 
     def test_appearing_is_delayed(self, client):
-        """Without a delay, every row crossed on the way to the wanted
+        """Without a delay, every label crossed on the way to the wanted
         one flashes a tooltip."""
         css = _css_rules(client)
-        m = re.search(r'\.field:hover > \.tip[^{]*\{([^}]*)\}', css)
-        assert m, 'no .field:hover > .tip rule'
+        m = re.search(r'label:hover ~ \.tip[^{]*\{([^}]*)\}', css)
+        assert m, 'no label:hover ~ .tip rule'
         assert 'transition' in m.group(1)
         assert '0.4s' in m.group(1), 'no delay before the tooltip appears'
 
