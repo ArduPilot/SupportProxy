@@ -524,3 +524,33 @@ class TestVideoConnRows:
                 'video snapshot erased the MAVLink rows:\n%s' % p.log
         finally:
             mav.stop()
+
+    def test_mavlink_snapshot_keeps_publisher_row(self, proxy, tmp_path):
+        """The MAVLink snapshot must not erase the video child's rows."""
+        p = proxy()
+        assert p.wait_for(r'video slot 0 listening'), p.log
+        mav = _Mav()
+        pub = Publisher(VPORT)
+        try:
+            assert p.wait_for(r'have UDP conn1'), p.log
+            time.sleep(1.0)
+            wd = tmp_path / 'work'
+            deadline = time.time() + 15
+            while time.time() < deadline and not _video_rows(wd):
+                pub.send(2)
+                time.sleep(0.5)
+            assert _video_rows(wd), 'no video ConnEntry written:\n%s' % p.log
+
+            # several MAVLink snapshots and video ticks
+            missing = 0
+            end = time.time() + 12
+            while time.time() < end:
+                pub.send(2)
+                if not _video_rows(wd):
+                    missing += 1
+                time.sleep(0.2)
+            assert missing == 0, \
+                'publisher row missing in %d samples:\n%s' % (missing, p.log)
+        finally:
+            pub.close()
+            mav.stop()
