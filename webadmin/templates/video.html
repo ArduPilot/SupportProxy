@@ -14,6 +14,17 @@
 sending. Playback starts at the last keyframe, so it can take a moment
 to appear.</p>
 
+{% if mux %}
+<p><a class="video-mux-link" href="{{ mux.url }}" target="_blank"
+      rel="noopener noreferrer">Open video with raw thermal in the flight
+   viewer</a> &mdash; slot {{ mux.video }}'s video with slot {{ mux.raw }}'s
+   raw thermal picture inset, as one stream, with the flight path on a map.
+   The viewer can show either alone.
+   {% if mux.needs_password %}Enter the viewer password in its Live
+   dialog.{% endif %}
+   It needs TLS on the video port.</p>
+{% endif %}
+
 {% for s in slots %}
   <div class="video-slot-panel" data-slot="{{ s.slot }}">
     <h3>Slot {{ s.number }} &mdash; port {{ s.port }}</h3>
