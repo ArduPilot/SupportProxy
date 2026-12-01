@@ -214,7 +214,7 @@ def edit(port2):
                 ke.flags &= ~keydb_lib.FLAG_USE_TZ
             if form.reset_timestamp.data:
                 ke.timestamp = 0
-            err = videoform.apply(form, ke, db)
+            err = videoform.apply(form, ke, db, admin=True)
             if err:
                 flash(err, 'error')
                 return redirect(url_for('admin.edit', port2=port2))
@@ -230,18 +230,22 @@ def edit(port2):
         ke = keydb_lib.KeyEntry(port2)
         if not ke.fetch(db):
             abort(404)
-        form.name.data = ke.name
-        form.port1.data = ke.port1
-        form.is_admin.data = ke.is_admin()
-        form.bidi_sign.data = bool(ke.flags & keydb_lib.FLAG_BIDI_SIGN)
-        form.tlog_enabled.data = bool(ke.flags & keydb_lib.FLAG_TLOG)
-        form.binlog_enabled.data = bool(ke.flags & keydb_lib.FLAG_BINLOG)
-        form.log_retention_days.data = ke.log_retention_days
-        form.log_access.data = ke.log_access()
-        form.fc_sysid.data = ke.fc_sysid
-        form.tz_offset_hours.data = ke.tz_offset_hours
-        form.use_tz.data = bool(ke.flags & keydb_lib.FLAG_USE_TZ)
-        videoform.populate(form, ke, db)
+        # A POST that failed validation re-renders what was submitted.
+        if request.method != 'POST':
+            form.name.data = ke.name
+            form.port1.data = ke.port1
+            form.is_admin.data = ke.is_admin()
+            form.bidi_sign.data = bool(ke.flags & keydb_lib.FLAG_BIDI_SIGN)
+            form.tlog_enabled.data = bool(ke.flags & keydb_lib.FLAG_TLOG)
+            form.binlog_enabled.data = bool(ke.flags & keydb_lib.FLAG_BINLOG)
+            form.log_retention_days.data = ke.log_retention_days
+            form.log_access.data = ke.log_access()
+            form.fc_sysid.data = ke.fc_sysid
+            form.tz_offset_hours.data = ke.tz_offset_hours
+            form.use_tz.data = bool(ke.flags & keydb_lib.FLAG_USE_TZ)
+            videoform.populate(form, ke, db)
+        else:
+            videoform.fill_unsubmitted(form, ke, db)
     return render_template('admin_edit.html', form=form, entry=ke,
                            delete_form=delete_form)
 

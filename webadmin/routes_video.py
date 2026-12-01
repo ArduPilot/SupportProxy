@@ -308,7 +308,21 @@ def _hls_limited(fn):
     return wrapper
 
 
-def _hls_response(status, body, content_type, cache):
+def _is_ts(body):
+    # segments are whole packets, so sync bytes repeat every 188
+    return (len(body) >= 188 and len(body) % 188 == 0
+            and body[:1] == b'\x47' and body[188:189] in (b'', b'\x47'))
+
+
+def _is_playlist(body):
+    return body.startswith(b'#EXTM3U')
+
+
+def _hls_response(status, body, content_type, cache, check):
+    # Owners choose their ports, so whatever answers there is only relayed
+    # if it looks like what a video child serves.
+    if status == 200 and not check(body):
+        status = 502
     if status == 200:
         return Response(body, mimetype=content_type,
                         headers={'Cache-Control': cache})
@@ -328,7 +342,7 @@ def hls_playlist(port2, slot, token):
     status, body = _upstream(ke, port2, slot, '/v%d.m3u8' % (slot + 1))
     body = _SEGMENT_TOKEN.sub(rb'\1', body)
     return _hls_response(status, body, 'application/vnd.apple.mpegurl',
-                         'no-cache')
+                         'no-cache', _is_playlist)
 
 
 @watch_bp.route('/<int:port2>/<int:slot>/<token>/'
@@ -340,4 +354,5 @@ def hls_segment(port2, slot, token, number, inc, seq):
         abort(404)
     status, body = _upstream(ke, port2, slot,
                              '/v%d-%d-%d.ts' % (number, inc, seq))
-    return _hls_response(status, body, 'video/mp2t', 'public, max-age=60')
+    return _hls_response(status, body, 'video/mp2t', 'public, max-age=60',
+                         _is_ts)

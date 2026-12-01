@@ -7,16 +7,14 @@
   tooltip from having a description, with nothing to remember at the
   call site.
 
-  The whole row is the hover target, not a small "?" marker: aiming at a
+  The label is the hover target, not a small "?" marker: aiming at a
   one-em circle to read a sentence is more work than the sentence is
-  worth. The row also covers the keyboard case for free -- focusing the
-  input is :focus-within on the row.
+  worth. Hovering the input does not show it, so the tip never covers
+  the next field while one is being filled in (see style.css).
 #}
 
-{# The tooltip body. Must be a DIRECT child of .field: the CSS shows
-   `.field:hover > .tip`, so that a row containing several individually
-   documented controls (the per-slot video options) does not throw all
-   of their tooltips up at once. #}
+{# The tooltip body. Must follow its label as a sibling: the CSS shows
+   `label:hover ~ .tip`. #}
 {% macro tip(field) -%}
   {%- if field.description -%}
     {%- if field.type == 'PasswordField' -%}
