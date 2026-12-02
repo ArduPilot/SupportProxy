@@ -344,6 +344,7 @@ def _list_sessions(port2, date):
         files.append({
             'name': name,
             'is_video': _is_video(name),
+            'type': name.rsplit('.', 1)[-1].lower(),
             'size': st.st_size,
             'mtime': st.st_mtime,
             # ISO 8601 UTC for the <time datetime="..."> attr; the

@@ -32,20 +32,27 @@
 
 {% if date %}
 <h3>Sessions on {{ date }}</h3>
-<table class="entries">
-  <thead><tr><th>session</th><th>size</th><th>last modified</th><th></th></tr></thead>
+<table class="entries sortable" data-sort-store="log-sessions">
+  <thead><tr>
+    <th data-sort="number"><button type="button">session</button></th>
+    <th data-sort="text"><button type="button">type</button></th>
+    <th data-sort="number"><button type="button">size</button></th>
+    <th data-sort="number"><button type="button">last modified</button></th>
+    <th></th>
+  </tr></thead>
   <tbody>
     {% for s in sessions %}
     <tr>
-      <td>{{ s.name }}</td>
-      <td>{{ s.size }} bytes</td>
-      <td><time datetime="{{ s.mtime_iso }}">{{ s.mtime_utc }}</time></td>
+      <td data-sort-value="{{ loop.index0 }}">{{ s.name }}</td>
+      <td>{{ s.type }}</td>
+      <td data-sort-value="{{ s.size }}">{{ s.size }} bytes</td>
+      <td data-sort-value="{{ s.mtime }}"><time datetime="{{ s.mtime_iso }}">{{ s.mtime_utc }}</time></td>
       <td class="actions">
         <a class="iconbtn" title="Download" aria-label="Download"
            href="{{ url_for('admin_logs.admin_download', port2=entry.port2, date=date, session_name=s.name) }}">{{ icon('download') }}</a>
         {% if can_manage %}<form method="post" class="inline"
               action="{{ url_for('admin_logs.admin_delete_session', port2=entry.port2, date=date, session_name=s.name) }}"
-              onsubmit="return confirm('Delete ' + {{ s.name|tojson }} + '?\n\nThis cannot be undone.');">
+              onsubmit="return confirm('Delete ' + {{ s.name|tojson|forceescape }} + '?\n\nThis cannot be undone.');">
           {{ del_form.csrf_token }}
           <button type="submit" class="iconbtn danger-icon"
                   title="Delete" aria-label="Delete">{{ icon('trash') }}</button>
@@ -57,7 +64,7 @@
       </td>
     </tr>
     {% else %}
-    <tr><td colspan="4"><em>(none)</em></td></tr>
+    <tr><td colspan="5"><em>(none)</em></td></tr>
     {% endfor %}
   </tbody>
 </table>
