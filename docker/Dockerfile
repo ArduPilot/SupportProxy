@@ -59,6 +59,7 @@ WORKDIR /app
 COPY --from=builder /app/supportproxy /app/supportproxy
 COPY --from=builder /app/keydb.py /app/keydb.py
 COPY --from=builder /app/keydb_lib.py /app/keydb_lib.py
+COPY --from=builder /app/passdb_lib.py /app/passdb_lib.py
 COPY --from=builder /app/conntdb_lib.py /app/conntdb_lib.py
 
 # Create data directory for persistent storage
