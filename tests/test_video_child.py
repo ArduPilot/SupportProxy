@@ -198,6 +198,9 @@ class _Mav:
 
     def __init__(self, signed=False):
         from pymavlink import mavutil
+        # heartbeat fields, changeable while running
+        self.base_mode = 0
+        self.mav_type = mavutil.mavlink.MAV_TYPE_QUADROTOR
         self.mavutil = mavutil
         self.conn = mavutil.mavlink_connection(
             'udpout:127.0.0.1:%d' % PORT_USER, source_system=1,
@@ -216,8 +219,8 @@ class _Mav:
         while not self._stop.is_set():
             try:
                 self.conn.mav.heartbeat_send(
-                    m.MAV_TYPE_QUADROTOR, m.MAV_AUTOPILOT_ARDUPILOTMEGA,
-                    0, 0, m.MAV_STATE_ACTIVE)
+                    self.mav_type, m.MAV_AUTOPILOT_ARDUPILOTMEGA,
+                    self.base_mode, 0, m.MAV_STATE_ACTIVE)
             except Exception:
                 pass
             time.sleep(0.3)

@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -21,11 +22,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import keydb_lib  # noqa: E402
 import tsgen  # noqa: E402
-from test_video_child import (Proxy, Publisher, _Mav, PORT_ENG,  # noqa: E402
-                              PORT_USER, PASSPHRASE, VPORT)
+from test_video_child import (Proxy, Publisher, _Mav, _mav_rows,  # noqa: E402
+                              PORT_ENG, PORT_USER, PASSPHRASE, VPORT)
 
 
-def _workdir(tmp_path, record=True, quota_mb=0, env=None):
+def _workdir(tmp_path, record=True, quota_mb=0, env=None, armed_only=False,
+             fc_sysid=0):
     p = tmp_path / 'work'
     p.mkdir()
     db = keydb_lib.init_db(str(p / 'keys.tdb'))
@@ -35,6 +37,10 @@ def _workdir(tmp_path, record=True, quota_mb=0, env=None):
     keydb_lib.set_video_ports(db, PORT_ENG, [VPORT])
     if record:
         keydb_lib.set_video_slot_flag(db, PORT_ENG, 0, 'record')
+    if armed_only:
+        keydb_lib.set_video_slot_flag(db, PORT_ENG, 0, 'record_armed')
+    if fc_sysid:
+        keydb_lib.set_fc_sysid(db, PORT_ENG, fc_sysid)
     if quota_mb:
         keydb_lib.set_video_quota(db, PORT_ENG, quota_mb)
     db.transaction_prepare_commit()
@@ -222,6 +228,264 @@ class TestRecording:
             % s.proxy.log
         assert 'forced cut' in s.proxy.log, \
             'expected a forced cut to be logged:\n%s' % s.proxy.log
+
+
+ARMED = 128  # MAV_MODE_FLAG_SAFETY_ARMED
+
+
+class _Feeder:
+    """Publishes a continuous stream from a thread, keeping what was sent."""
+
+    def __init__(self, session):
+        self.s = session
+        self.g = tsgen.TSGen()
+        self.sent = []
+        self._stop = threading.Event()
+        self._t = threading.Thread(target=self._run, daemon=True)
+        self._t.start()
+
+    def _run(self):
+        while not self._stop.is_set():
+            for dg in self.g.datagrams(self.g.stream(40, gop=10, psi_every=20)):
+                self.s.pub.sock.sendto(dg, ('127.0.0.1', VPORT))
+                self.sent.append(dg)
+                time.sleep(0.005)
+
+    def stop(self):
+        self._stop.set()
+        self._t.join(timeout=5)
+
+
+def _total(workdir):
+    return sum(f.stat().st_size for f in _segments(workdir))
+
+
+def _wait(pred, timeout=15):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if pred():
+            return True
+        time.sleep(0.25)
+    return False
+
+
+@pytest.mark.integration
+class TestRecordWhenArmed:
+    def test_records_only_while_armed(self, session):
+        s = session(armed_only=True)
+        feed = _Feeder(s)
+        try:
+            time.sleep(4)
+            assert not _segments(s.workdir), 'recorded while disarmed'
+
+            s.mav.base_mode = ARMED
+            assert s.proxy.wait_for(r'video slot 0 recording started',
+                                    timeout=15), s.proxy.log
+            assert _wait(lambda: _total(s.workdir) > 0), s.proxy.log
+
+            s.mav.base_mode = 0
+            assert s.proxy.wait_for(r'video slot 0 recording stopped: disarmed',
+                                    timeout=15), s.proxy.log
+            time.sleep(1)
+            size = _total(s.workdir)
+            time.sleep(3)
+            assert _total(s.workdir) == size, 'still recording after disarm'
+        finally:
+            feed.stop()
+        segs = _segments(s.workdir)
+        assert len(segs) == 1, [f.name for f in segs]
+        blob = segs[0].read_bytes()
+        assert blob[0] == 0x47 and len(blob) % 188 == 0
+        # starts at a join point taken from the ring, then carries on verbatim
+        assert blob in b''.join(feed.sent)
+        # the join point opens on the PAT, so the file plays from byte 0
+        assert ((blob[1] & 0x1f) << 8 | blob[2]) == 0, blob[:4].hex()
+
+    def test_rearm_starts_a_new_segment(self, session):
+        s = session(armed_only=True)
+        feed = _Feeder(s)
+        try:
+            s.mav.base_mode = ARMED
+            assert _wait(lambda: len(_segments(s.workdir)) == 1), s.proxy.log
+            time.sleep(1)
+            # a quick disarm/re-arm, about one heartbeat long
+            s.mav.base_mode = 0
+            time.sleep(0.4)
+            s.mav.base_mode = ARMED
+            assert _wait(lambda: len(_segments(s.workdir)) == 2), s.proxy.log
+            time.sleep(1)
+            s.mav.base_mode = 0
+            time.sleep(2)
+        finally:
+            feed.stop()
+        assert len(_segments(s.workdir)) == 2, s.proxy.log
+
+    def test_missed_disarm_still_starts_a_new_segment(self, session):
+        """The video child is stopped across a disarm and re-arm, so it
+        only ever sees armed: the arm count has to split the flights."""
+        import signal
+        s = session(armed_only=True)
+        feed = _Feeder(s)
+        try:
+            s.mav.base_mode = ARMED
+            assert _wait(lambda: len(_segments(s.workdir)) == 1), s.proxy.log
+            vpid = s.proxy.video_pid()
+            assert vpid, s.proxy.log
+            os.kill(vpid, signal.SIGSTOP)
+            try:
+                s.mav.base_mode = 0
+                assert s.proxy.wait_for(r'vehicle disarmed'), s.proxy.log
+                s.mav.base_mode = ARMED
+                deadline = time.time() + 10
+                while time.time() < deadline and \
+                        len(re.findall(r'vehicle armed', s.proxy.log)) < 2:
+                    time.sleep(0.1)
+            finally:
+                os.kill(vpid, signal.SIGCONT)
+            assert len(re.findall(r'vehicle armed', s.proxy.log)) == 2, s.proxy.log
+            assert _wait(lambda: len(_segments(s.workdir)) == 2), s.proxy.log
+        finally:
+            feed.stop()
+
+    def _set_sysid(self, s, sysid):
+        db = keydb_lib.open_db(str(s.workdir / 'keys.tdb'))
+        db.transaction_start()
+        keydb_lib.set_fc_sysid(db, PORT_ENG, sysid)
+        db.transaction_prepare_commit()
+        db.transaction_commit()
+        db.close()
+
+    def test_other_fc_sysid_is_ignored(self, session):
+        s = session(armed_only=True, fc_sysid=7)   # the test vehicle is sysid 1
+        s.mav.base_mode = ARMED
+        feed = _Feeder(s)
+        try:
+            time.sleep(4)
+        finally:
+            feed.stop()
+        assert not _segments(s.workdir), s.proxy.log
+        assert 'vehicle armed' not in s.proxy.log
+
+    def test_fc_sysid_change_ends_the_old_vehicles_flight(self, session):
+        s = session(armed_only=True)
+        feed = _Feeder(s)
+        try:
+            s.mav.base_mode = ARMED
+            assert _wait(lambda: _total(s.workdir) > 0), s.proxy.log
+            self._set_sysid(s, 7)
+            assert s.proxy.wait_for(r'vehicle disarmed \(FC sysid changed\)',
+                                    timeout=20), s.proxy.log
+            assert s.proxy.wait_for(r'video slot 0 recording stopped: disarmed'), \
+                s.proxy.log
+        finally:
+            feed.stop()
+
+    def test_fc_sysid_change_with_no_session(self, session):
+        s = session(armed_only=True)
+        feed = _Feeder(s)
+        try:
+            s.mav.base_mode = ARMED
+            assert _wait(lambda: _total(s.workdir) > 0), s.proxy.log
+            s.mav.stop()
+            assert _wait(lambda: not _mav_rows(s.workdir), timeout=30), \
+                s.proxy.log
+            self._set_sysid(s, 7)
+            assert s.proxy.wait_for(r'vehicle disarmed \(FC sysid changed\)',
+                                    timeout=20), s.proxy.log
+            assert s.proxy.wait_for(r'video slot 0 recording stopped: disarmed'), \
+                s.proxy.log
+        finally:
+            feed.stop()
+
+    def test_held_back_disarm_lands_without_more_heartbeats(self, session):
+        """A reconnect that says disarmed and goes quiet: the held-back
+        disarm is due ARMED_SETTLE_S after its first heartbeat, well
+        before the session's 10 s idle exit."""
+        s = session(armed_only=True)
+        feed = _Feeder(s)
+        try:
+            s.mav.base_mode = ARMED
+            assert _wait(lambda: _total(s.workdir) > 0), s.proxy.log
+            s.mav.stop()
+            assert _wait(lambda: not _mav_rows(s.workdir), timeout=30), \
+                s.proxy.log
+            mav = _Mav()           # disarmed
+            start = time.time()
+            time.sleep(0.5)
+            mav.stop()
+            assert s.proxy.wait_for(r'video slot 0 recording stopped: disarmed',
+                                    timeout=15), s.proxy.log
+            took = time.time() - start
+            assert took > 2.5, 'disarm was not held back: %.1fs' % took
+            assert took < 7, 'disarm waited for the idle exit: %.1fs' % took
+        finally:
+            feed.stop()
+
+    def test_keeps_recording_through_a_telemetry_dropout(self, session):
+        s = session(armed_only=True)
+        feed = _Feeder(s)
+        try:
+            s.mav.base_mode = ARMED
+            assert _wait(lambda: _total(s.workdir) > 0), s.proxy.log
+            s.mav.stop()
+            # until the session child idles out and its row is gone
+            assert _wait(lambda: not _mav_rows(s.workdir), timeout=30), \
+                s.proxy.log
+            size = _total(s.workdir)
+            # across more than a poll interval
+            time.sleep(2.5)
+            assert _total(s.workdir) > size + 50000, \
+                'recording stopped when telemetry went away'
+            assert 'recording stopped' not in s.proxy.log
+        finally:
+            feed.stop()
+
+    def test_gcs_heartbeat_does_not_arm(self, session):
+        from pymavlink import mavutil
+        s = session(armed_only=True)
+        s.mav.mav_type = mavutil.mavlink.MAV_TYPE_GCS
+        s.mav.base_mode = ARMED
+        feed = _Feeder(s)
+        try:
+            time.sleep(5)
+        finally:
+            feed.stop()
+        assert not _segments(s.workdir), s.proxy.log
+        assert 'vehicle armed' not in s.proxy.log
+
+    def test_video_enabled_during_a_session(self, tmp_path):
+        wd = _workdir(tmp_path, armed_only=True)
+        db = keydb_lib.open_db(str(wd / 'keys.tdb'))
+        db.transaction_start()
+        keydb_lib.clear_flag(db, PORT_ENG, 'video')
+        db.transaction_prepare_commit()
+        db.transaction_commit()
+        db.close()
+        proxy = Proxy(wd)
+        mav = _Mav()
+        try:
+            assert proxy.wait_for(r'have UDP conn1'), proxy.log
+            mav.base_mode = ARMED
+            time.sleep(1)
+            db = keydb_lib.open_db(str(wd / 'keys.tdb'))
+            db.transaction_start()
+            keydb_lib.set_flag(db, PORT_ENG, 'video')
+            db.transaction_prepare_commit()
+            db.transaction_commit()
+            db.close()
+            assert proxy.wait_for(r'video slot 0 listening'), proxy.log
+            assert proxy.wait_for(r'vehicle armed', timeout=15), proxy.log
+        finally:
+            mav.stop()
+            proxy.stop()
+
+    def test_always_ignores_arming(self, session):
+        s = session()
+        feed = _Feeder(s)
+        try:
+            assert _wait(lambda: _total(s.workdir) > 0), s.proxy.log
+        finally:
+            feed.stop()
 
 
 @pytest.mark.integration

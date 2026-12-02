@@ -245,14 +245,51 @@ class TestOwnerVideo:
     def test_failed_save_shows_what_was_submitted(self, client, keydb_path):
         login_as(client, ALICE_PORT1, ALICE_PASS)
         resp = _owner_post(client, video_enabled='y', video_port_count='2',
-                           video_record_2='y', video_grace_s='99999')
+                           video_record_2='armed', video_grace_s='99999')
         assert resp.status_code == 200
         html = resp.get_data(as_text=True)
         def tag(fid):
             return re.search(r'<input[^>]*id="%s"[^>]*>' % fid, html).group(0)
         assert 'checked' in tag('video_enabled')
-        assert 'checked' in tag('video_record_2')
+        rec2 = re.search(r'<select[^>]*id="video_record_2".*?</select>', html,
+                         re.S).group(0)
+        assert '<option selected value="armed">' in rec2
         assert re.search(r'<option selected value="2">', html)
+
+    def test_record_modes(self, client, keydb_path):
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        for mode, names in (('armed', ['record', 'record_armed']),
+                            ('always', ['record']), ('never', []),
+                            ('y', ['record'])):
+            _owner_post(client, video_enabled='y', video_record_1=mode)
+            ke = fetch_entry(keydb_path, ALICE_PORT2)
+            assert ke.slot_opt_names(0) == names, mode
+            html = client.get('/me/').get_data(as_text=True)
+            rec = re.search(r'<select[^>]*id="video_record_1".*?</select>',
+                            html, re.S).group(0)
+            want = 'always' if mode == 'y' else mode
+            assert '<option selected value="%s">' % want in rec
+
+    def test_record_armed_seeds_defaults(self, client, keydb_path):
+        login_as(client, ALICE_PORT1, ALICE_PASS)
+        _owner_post(client, video_enabled='y')
+        # video already on and both defaults unset: only the recording
+        # transition can seed them
+        db = keydb_lib.open_db(keydb_path)
+        db.transaction_start()
+        ke = keydb_lib.KeyEntry(ALICE_PORT2)
+        ke.fetch(db)
+        ke.video_quota_mb = 0
+        ke.log_retention_days = 0.0
+        ke.store(db)
+        db.transaction_prepare_commit()
+        db.transaction_commit()
+        db.close()
+        _owner_post(client, video_enabled='y', video_record_1='armed',
+                    log_retention_days='0', video_quota_mb='')
+        ke = fetch_entry(keydb_path, ALICE_PORT2)
+        assert ke.video_quota_mb == keydb_lib.DEFAULT_VIDEO_QUOTA_MB
+        assert ke.log_retention_days == keydb_lib.DEFAULT_LOG_RETENTION_DAYS
 
     def test_owner_grace_out_of_range_rejected(self, client, keydb_path):
         login_as(client, ALICE_PORT1, ALICE_PASS)
