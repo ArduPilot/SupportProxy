@@ -521,6 +521,11 @@ The `keydb.py` script provides comprehensive database management:
 - **Port Conflicts**: The system prevents duplicate port assignments
 - **Persistent Storage**: Database is stored in `keys.tdb` file
 - **Backup**: Regularly backup the `keys.tdb` file for disaster recovery
+- **Plaintext passphrases**: `keys.tdb` holds only a hash of each passphrase. So that admins
+  can look one up in the web UI, the web UI and `keydb.py` also record the plaintext in
+  `keys.passphrases.tdb` next to it whenever they set a passphrase. The proxy itself never reads
+  that file. Keep it as private as `keys.tdb` (it is created mode 0600). Passphrases set
+  before it existed show as not recorded until they are changed.
 
 ### Security Considerations
 
@@ -542,7 +547,9 @@ proxy restart.
 - Anyone can log in by entering **either `port1` or `port2`** plus the
   passphrase set with `keydb.py`.
 - Users with `KEY_FLAG_ADMIN` set on their entry get the admin UI (list
-  all entries, edit any, grant/revoke admin, add/delete entries).
+  all entries, edit any, grant/revoke admin, add/delete entries, and
+  view an entry's passphrase if it was set since `keys.passphrases.tdb` was
+  introduced; each view is logged).
 - Everyone else gets the self-service UI (rename their own entry, rotate
   their own passphrase, reset their signing timestamp).
 

@@ -5,15 +5,17 @@ remaining admin entry, nor delete it. Both checks happen inside the same
 TDB transaction as the mutation so a concurrent grant/revoke can't slip
 through.
 """
-from flask import (Blueprint, abort, flash, redirect, render_template, request,
-                   session, url_for)
+from flask import (Blueprint, abort, current_app, flash, jsonify, redirect,
+                   render_template, request, session, url_for)
 
 import keydb_lib
+import passdb_lib
 
 from . import connections as conn_db
-from .auth import is_admin, require_admin
-from .db import tdb_readonly, tdb_transaction
-from .forms import AdminAddForm, AdminEditForm, DeleteForm, KillForm
+from .auth import bind_session, require_admin, session_matches, still_admin
+from .db import passdb_update, tdb_readonly, tdb_transaction
+from .forms import (AdminAddForm, AdminEditForm, DeleteForm, KillForm,
+                    ShowPassphraseForm)
 from . import videoform
 
 bp = Blueprint('admin', __name__, url_prefix='/admin')
@@ -131,11 +133,15 @@ def add_entry():
     # exception, so a conflict on any entry rolls the whole batch back.
     try:
         with tdb_transaction() as db:
+            if not still_admin(db):
+                abort(403)
             for p1, p2, nm in plan:
                 keydb_lib.add_entry(db, p1, p2, nm, passphrase)
     except keydb_lib.CLIError as e:
         flash('Add failed (no entries created): ' + str(e), 'error')
         return redirect(url_for('admin.list_entries'))
+    for _, p2, _ in plan:
+        passdb_update(passdb_lib.record, p2, passphrase)
 
     n = len(plan)
     flash(_build_partner_text(plan, passphrase), 'partner_text')
@@ -151,9 +157,14 @@ def edit(port2):
 
     if request.method == 'POST' and form.validate_on_submit():
         with tdb_transaction() as db:
+            if not still_admin(db):
+                abort(403)
             ke = keydb_lib.KeyEntry(port2)
             if not ke.fetch(db):
                 abort(404)
+
+            # the editing admin's own session, as issued; rebound after the save
+            own_session = session_matches(ke)
 
             # last-admin guard: if we're about to clear FLAG_ADMIN on the
             # only admin, refuse — count admins inside the same transaction
@@ -219,10 +230,12 @@ def edit(port2):
                 flash(err, 'error')
                 return redirect(url_for('admin.edit', port2=port2))
             ke.store(db)
-
-            # if the admin just demoted themselves, drop their session role
-            if making_non_admin and session.get('owner') == port2:
-                session['is_admin'] = False
+        # only once keys.tdb has committed
+        if own_session:
+            # editing their own entry: keep the session valid and its role current
+            bind_session(ke)
+        if form.new_passphrase.data:
+            passdb_update(passdb_lib.record, port2, form.new_passphrase.data)
         flash('Saved.', 'success')
         return redirect(url_for('admin.edit', port2=port2))
 
@@ -246,8 +259,40 @@ def edit(port2):
             videoform.populate(form, ke, db)
         else:
             videoform.fill_unsubmitted(form, ke, db)
+    try:
+        pass_recorded = passdb_lib.lookup(current_app.config['KEYDB_PATH'],
+                                          ke) is not None
+    except OSError as e:
+        # an unreadable passphrase db must not take the edit page with it
+        current_app.logger.warning('cannot read passphrases: %s', e)
+        pass_recorded = False
     return render_template('admin_edit.html', form=form, entry=ke,
-                           delete_form=delete_form)
+                           delete_form=delete_form,
+                           pass_recorded=pass_recorded,
+                           show_pass_form=ShowPassphraseForm())
+
+
+@bp.route('/<int:port2>/passphrase', methods=['POST'])
+@require_admin
+def show_passphrase(port2):
+    """The entry's passphrase as JSON, for the edit page's Show button."""
+    form = ShowPassphraseForm()
+    if not form.validate_on_submit():
+        abort(400)
+    with tdb_readonly() as db:
+        if not still_admin(db):
+            abort(403)
+        ke = keydb_lib.KeyEntry(port2)
+        if not ke.fetch(db):
+            abort(404)
+    passphrase = passdb_lib.lookup(current_app.config['KEYDB_PATH'], ke)
+    if passphrase is None:
+        abort(404)
+    current_app.logger.warning('admin %s viewed the passphrase of %d',
+                               session.get('owner'), port2)
+    resp = jsonify(passphrase=passphrase)
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
 
 
 @bp.route('/<int:port2>/delete', methods=['POST'])
@@ -257,6 +302,8 @@ def delete(port2):
     if not form.validate_on_submit():
         abort(400)
     with tdb_transaction() as db:
+        if not still_admin(db):
+            abort(403)
         ke = keydb_lib.KeyEntry(port2)
         if not ke.fetch(db):
             abort(404)
@@ -267,6 +314,7 @@ def delete(port2):
         # if the admin just deleted their own entry, clear their session
         if session.get('owner') == port2:
             session.clear()
+    passdb_update(passdb_lib.forget, port2)
     flash('Deleted entry %d.' % port2, 'success')
     if session.get('owner') is None:
         return redirect(url_for('auth.login'))

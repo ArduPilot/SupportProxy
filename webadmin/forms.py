@@ -430,6 +430,10 @@ class DeleteForm(FlaskForm):
     submit = SubmitField('Delete')
 
 
+class ShowPassphraseForm(FlaskForm):
+    """Empty form just to carry a CSRF token for the show-passphrase button."""
+
+
 class KillForm(FlaskForm):
     """Empty form just to carry a CSRF token for the kill-connection button."""
     submit = SubmitField('Kill')

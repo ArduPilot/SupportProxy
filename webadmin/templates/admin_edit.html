@@ -8,6 +8,14 @@
   <dt>traffic counters (port1 / port2)</dt><dd>{{ entry.count1 }} / {{ entry.count2 }}</dd>
   <dt>connections</dt><dd>{{ entry.connections }}</dd>
   <dt>signing timestamp</dt><dd>{{ entry.timestamp }}</dd>
+  <dt>passphrase</dt>
+  <dd>{% if pass_recorded %}
+    <form class="show-passphrase" method="post"
+          action="{{ url_for('admin.show_passphrase', port2=entry.port2) }}">
+      {{ show_pass_form.csrf_token }}
+      <button type="submit">Show</button>
+    </form>
+  {% else %}not recorded; set a new passphrase below to make it viewable{% endif %}</dd>
 </dl>
 <form method="post" action="{{ url_for('admin.edit', port2=entry.port2) }}">
   {{ form.csrf_token }}

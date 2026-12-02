@@ -1,12 +1,13 @@
 """Self-service routes for an owner editing their own entry."""
-from flask import (Blueprint, abort, flash, redirect, render_template, request,
-                   url_for)
+from flask import (Blueprint, abort, flash, redirect,
+                   render_template, request, url_for)
 
 import keydb_lib
+import passdb_lib
 
 from . import connections as conn_db
-from .auth import current_owner, require_login
-from .db import tdb_readonly, tdb_transaction
+from .auth import bind_session, current_owner, require_login, session_matches
+from .db import passdb_update, tdb_readonly, tdb_transaction
 from .forms import KillForm, OwnerEditForm
 from . import videoform
 
@@ -50,6 +51,9 @@ def me():
             ke = keydb_lib.KeyEntry(port2)
             if not ke.fetch(db):
                 abort(404)
+            if not session_matches(ke):
+                # changed since require_login checked it
+                abort(403)
             if form.name.data is not None:
                 ke.name = form.name.data
             if form.new_passphrase.data:
@@ -97,6 +101,9 @@ def me():
                 flash(err, 'error')
                 return redirect(url_for('owner.me'))
             ke.store(db)
+        bind_session(ke)
+        if form.new_passphrase.data:
+            passdb_update(passdb_lib.record, port2, form.new_passphrase.data)
         flash('Saved.', 'success')
         return redirect(url_for('owner.me'))
 
