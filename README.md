@@ -213,6 +213,19 @@ are the real limits on concurrent bystanders, and have not been load-tested. For
 reverse proxy in front of `/watch/`: segments are marked cacheable for a
 minute, and everyone given the same link requests the same URLs.
 
+**Recording.** Each slot's record option is never, when armed, or always.
+"When armed" follows the vehicle's own HEARTBEAT on the entry's MAVLink
+session (the autopilot component, and the entry's FC system ID when one
+is set). An MPEG-TS recording starts at the latest keyframe still held in
+memory, which is usually just before arming, or else at the next one; a
+Matroska recording starts at the next complete cluster. Recording stops
+at disarm, so each flight gets its own segments. The
+last armed state is kept through a telemetry dropout, so a link lost in
+flight does not stop the recording. The proxy has to see the session:
+without one, a "when armed" slot never records. From the CLI it is the
+`record` and `record_armed` slot flags, e.g.
+`./keydb.py videoflag 11024 0 record_armed` alongside `record`.
+
 **Disk.** Video has its own budget, separate from telemetry, so a busy
 camera can never evict a user's tlogs. Set it per entry in the web UI:
 turning video on starts an entry at 1 GB, owners can go up to 4 GB, and
