@@ -20,7 +20,8 @@
 
   Helper scripts that need to re-process freshly-injected content
   (localtime.js, password-toggle.js) listen for the 'pageupdate'
-  event we dispatch after each successful swap.
+  event we dispatch after each successful swap; 'pagebeforeupdate'
+  comes just before it, while the old content is still in place.
  */
 (function () {
     'use strict';
@@ -105,6 +106,7 @@
             if (!newMain || !oldMain) {
                 return;
             }
+            document.dispatchEvent(new CustomEvent('pagebeforeupdate'));
             oldMain.replaceWith(newMain);
             document.dispatchEvent(new CustomEvent('pageupdate'));
         } catch (e) {

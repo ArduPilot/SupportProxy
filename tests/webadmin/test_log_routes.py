@@ -1,5 +1,8 @@
 """Tlog form-field handling and the listing/download blueprint."""
 import os
+import re
+import shutil
+import subprocess
 import pytest
 
 import keydb_lib
@@ -738,3 +741,76 @@ class TestVideoSegments:
         r = client.get('/me/logs/2026-08-01/%s' % bad)
         assert r.status_code == 404, \
             '%s should not be servable' % bad
+
+
+class TestSortableColumns:
+    """The session table carries what table-sort.js compares: a type
+    column, and raw values for every sortable column."""
+
+    def _page(self, client, logs_dir, url, port1, passphrase, port2):
+        for name, size, mtime in (('session2.tlog', 1500, 1700000000),
+                                  ('2026_05_10_08:11:22.v1.ts', 20, 1700000123),
+                                  ('session10.bin', 7, 1700000456)):
+            f = seed_session(logs_dir, port2, '2026-05-10', name,
+                             content=b'X' * size)
+            os.utime(f, (mtime, mtime))
+        login_as(client, port1, passphrase)
+        r = client.get(url)
+        assert r.status_code == 200
+        return r.data.decode()
+
+    def _check(self, body):
+        assert 'class="entries sortable"' in body
+        for sort, label in (('number', 'session'), ('text', 'type'),
+                            ('number', 'size'), ('number', 'last modified')):
+            assert ('<th data-sort="%s"><button type="button">%s</button>'
+                    % (sort, label)) in body
+        # name carries the server's natural-order rank, then the type
+        # (the extension, also for a video segment's .v1.ts), raw size
+        # and epoch mtime
+        for rank, name, typ, size, mtime in (
+                (0, '2026_05_10_08:11:22.v1.ts', 'ts', 20, 1700000123),
+                (1, 'session2.tlog', 'tlog', 1500, 1700000000),
+                (2, 'session10.bin', 'bin', 7, 1700000456)):
+            want = ('<td data-sort-value="%d">%s</td>\n      <td>%s</td>\n'
+                    '      <td data-sort-value="%d">%d bytes</td>\n'
+                    '      <td data-sort-value="%s.0"><time datetime='
+                    % (rank, name, typ, size, size, mtime))
+            assert want in body, want
+        assert 'table-sort.js' in body
+
+    def test_owner_page(self, client, logs_dir):
+        self._check(self._page(client, logs_dir, '/me/logs/2026-05-10/',
+                               ALICE_PORT1, ALICE_PASS, ALICE_PORT2))
+
+    def test_admin_page(self, client, logs_dir):
+        self._check(self._page(client, logs_dir,
+                               '/admin/logs/%d/2026-05-10/' % ALICE_PORT2,
+                               BOB_PORT1, BOB_PASS, ALICE_PORT2))
+
+    @pytest.mark.parametrize('admin', [False, True])
+    def test_delete_confirm_handler_is_valid(self, client, logs_dir, admin):
+        # The file name is a JSON string inside a double-quoted attribute:
+        # its quotes must be escaped or the handler is cut short and the
+        # delete goes through with no confirmation.
+        if admin:
+            body = self._page(client, logs_dir,
+                              '/admin/logs/%d/2026-05-10/' % ALICE_PORT2,
+                              BOB_PORT1, BOB_PASS, ALICE_PORT2)
+        else:
+            body = self._page(client, logs_dir, '/me/logs/2026-05-10/',
+                              ALICE_PORT1, ALICE_PASS, ALICE_PORT2)
+        assert ('onsubmit="return confirm(\'Delete \' + &#34;session2.tlog&#34; + '
+                in body)
+        for m in re.finditer(r'onsubmit="([^"]*)"', body):
+            assert m.group(1).endswith(');'), m.group(1)
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='needs node')
+def test_table_sort_script():
+    here = os.path.dirname(os.path.abspath(__file__))
+    r = subprocess.run(['node', os.path.join(here, os.pardir, 'js',
+                                             'table_sort_test.cjs')],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert 'table sort tests passed' in r.stdout, r.stdout + r.stderr
