@@ -32,8 +32,39 @@
   success, or errno for the first failure. The fd is closed either way,
   so the parent's read never blocks if the child dies first.
  */
-void video_child_main(int port2, int ready_fd, struct VideoHlsMark *mark)
+void video_child_main(int port2, int ready_fd, struct VideoHlsMark *mark,
+                      struct EntryLive *live)
     __attribute__((noreturn));
+
+/*
+  Live per-entry state in an anonymous shared mapping the parent makes
+  when it adds the entry, so the parent and every session and video child
+  of the entry see one copy without touching a database. Accessed with
+  __atomic builtins.
+ */
+#define ENTRY_ARMED_UNKNOWN 0
+#define ENTRY_DISARMED      1
+#define ENTRY_ARMED         2
+struct EntryLive {
+    uint32_t video_on;    // parent: KEY_FLAG_VIDEO, current as of its last reload
+    uint32_t fc_sysid;    // parent: the entry's FC sysid filter, 0 = any
+    /*
+      ENTRY_ARMED_* in the low 2 bits, and above them a generation the
+      parent bumps when the armed state it set no longer applies (another
+      FC selected, the port reused). The session writes with a
+      compare-and-swap on the generation it last saw, so it can never
+      restore a state the parent has just cleared.
+     */
+    uint32_t armed;
+    uint32_t arm_count;   // session: bumped on every arm
+};
+static inline uint32_t entry_armed_state(uint32_t w) { return w & 3u; }
+static inline uint32_t entry_armed_gen(uint32_t w) { return w >> 2; }
+static inline uint32_t entry_armed_word(uint32_t gen, uint32_t state)
+{
+    return (gen << 2) | state;
+}
+struct EntryLive *entry_live_alloc(void);
 
 /*
   HLS counters a re-forked child must not fall back below. Each child

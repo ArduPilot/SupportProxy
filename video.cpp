@@ -215,6 +215,11 @@ struct Slot {
     uint32_t viewers_seen = 0;
     uint32_t viewers_dropped = 0;
     bool recording = false;
+    bool rec_armed_only = false;  // VIDEO_SLOT_REC_ARMED
+    bool rec_live = false;        // armed-only: currently recording
+    bool rec_wait_join = false;   // armed start: hold writes until a join point
+    uint32_t arm_seen = 0;        // EntryLive arm_count this recording belongs to
+    bool rec_now(void) const { return recording && (!rec_armed_only || rec_live); }
     uint64_t last_anchor = 0;
     bool had_anchor = false;
     uint64_t bad_datagrams = 0;
@@ -293,8 +298,8 @@ static rtp_codec_t rtp_codec_hint(const uint8_t *p, size_t n)
 
 class VideoChild : public VideoMuxGate {
 public:
-    VideoChild(int port2, int ready_fd, VideoHlsMark *mark) :
-        port2_(port2), ready_fd_(ready_fd), mark_(mark), auth_(port2) {}
+    VideoChild(int port2, int ready_fd, VideoHlsMark *mark, EntryLive *live) :
+        port2_(port2), ready_fd_(ready_fd), mark_(mark), live_(live), auth_(port2) {}
 
     void run(void) __attribute__((noreturn));
 
@@ -308,6 +313,7 @@ private:
     int port2_;
     int ready_fd_;
     VideoHlsMark *mark_;
+    EntryLive *live_;
     VideoAuth auth_;
     struct KeyEntry ke_ {};
     Slot slots_[KEY_MAX_VIDEO_PORTS];
@@ -317,6 +323,15 @@ private:
     VideoMux mux_;
 
     unsigned mux_viewers(void) const;
+    bool vehicle_armed(void) const {
+        return live_ && entry_armed_state(__atomic_load_n(&live_->armed, __ATOMIC_ACQUIRE))
+            == ENTRY_ARMED;
+    }
+    uint32_t arm_count(void) const {
+        return live_ ? __atomic_load_n(&live_->arm_count, __ATOMIC_ACQUIRE) : 0;
+    }
+    void update_armed_recording(time_t now);
+    void start_from_join(Slot &s, time_t now);
     void mux_slot_reset(int idx);
     void pump_mux(time_t now);
     bool mux_wrong_format(int a, int b) const;
@@ -482,10 +497,14 @@ void VideoChild::ingest(Slot &s, int idx, const uint8_t *buf, size_t n)
     s.ring.write(buf, n);
     note_hls_mark(idx);
 
-    if (!s.recording || s.rec.stopped()) {
+    if (!s.rec_now() || s.rec.stopped()) {
         return;
     }
     const time_t now = time(nullptr);
+    if (s.rec_wait_join) {
+        start_from_join(s, now);    // writes through this data if it can
+        return;
+    }
 
     /*
       Cut segments at a join boundary so every segment is playable from
@@ -528,10 +547,14 @@ void VideoChild::ingest_stream(Slot &s, int idx, const uint8_t *buf, size_t n)
     s.ring.write(buf, n);
     note_hls_mark(idx);
 
-    if (!s.recording || s.rec.stopped()) {
+    if (!s.rec_now() || s.rec.stopped()) {
         return;
     }
     const time_t now = time(nullptr);
+    if (s.rec_wait_join) {
+        start_from_join(s, now);    // writes through this data if it can
+        return;
+    }
     if (s.rec.rotation_due(now)) {
         uint64_t anchor = 0;
         const bool have = s.scanner.join_offset(anchor);
@@ -764,8 +787,16 @@ void VideoChild::latch_publisher(Slot &s, int idx, time_t now)
     s.rec.set_matroska(false);
     s.had_anchor = false;
     s.reset_rtp();
-    s.recording = (video_slot_opts_of(ke_, unsigned(idx))
-                   & VIDEO_SLOT_RECORD) != 0;
+    const uint32_t opts = video_slot_opts_of(ke_, unsigned(idx));
+    s.recording = (opts & VIDEO_SLOT_RECORD) != 0;
+    s.rec_armed_only = (opts & VIDEO_SLOT_REC_ARMED) != 0;
+    // state before count, the reverse of the session's writes, so an arm
+    // landing in between cannot pair a new state with an old count
+    s.rec_live = s.rec_armed_only && vehicle_armed();
+    s.arm_seen = arm_count();
+    s.rec_wait_join = s.rec_live;
+    // a replacement publisher must not append to its predecessor's file
+    s.rec.close_segment();
     if (s.recording) {
         s.rec.configure(uint32_t(port2_), idx,
                         (ke_.flags & KEY_FLAG_USE_TZ) != 0,
@@ -808,7 +839,7 @@ void VideoChild::handle_mkv(Slot &s, int idx, int fd,
     s.mkv_fd = fd; s.chunks = VideoChunks(); s.scanner.matroska = true;
     s.rec.set_matroska(true);
     s.scanner.cluster = [&s](const uint8_t *data, size_t length) {
-        if (!s.recording || s.rec.stopped()) return;
+        if (!s.rec_now() || s.rec.stopped()) return;
         const time_t t = time(nullptr);
         if (s.rec.rotation_due(t)) s.rec.rotate(t, true);
         if (!s.rec.is_open()) {
@@ -1937,6 +1968,79 @@ void VideoChild::note_hls_mark(void)
     }
 }
 
+/*
+  Start and stop armed-only recordings as the vehicle arms and disarms,
+  from the state the session child keeps in EntryLive. A re-arm since
+  the recording began starts a new segment even if the disarm between
+  was missed.
+ */
+void VideoChild::update_armed_recording(time_t now)
+{
+    if (live_ == nullptr) {
+        return;
+    }
+    const bool armed = vehicle_armed();
+    const uint32_t count = arm_count();
+    for (int i = 0; i < KEY_MAX_VIDEO_PORTS; i++) {
+        Slot &s = slots_[i];
+        if (!s.has_pub || !s.recording || !s.rec_armed_only) {
+            continue;
+        }
+        if (!armed) {
+            if (s.rec_live) {
+                printf("[%d] video slot %d recording stopped: disarmed\n", port2_, i);
+                s.rec_live = false;
+                s.rec_wait_join = false;
+                s.rec.close_segment();
+            }
+            continue;
+        }
+        if (s.rec_live && s.arm_seen == count) {
+            continue;
+        }
+        s.rec.close_segment();
+        s.arm_seen = count;
+        s.rec_live = true;
+        s.rec_wait_join = true;
+        printf("[%d] video slot %d armed: recording from the next keyframe\n", port2_, i);
+        start_from_join(s, now);
+    }
+}
+
+/*
+  Open an armed recording on a join point, so the file starts on a
+  keyframe: the latest one still in the ring, or failing that the next
+  to arrive (ingest calls back here). Matroska writes its own header.
+ */
+void VideoChild::start_from_join(Slot &s, time_t now)
+{
+    if (s.scanner.matroska) {
+        s.rec_wait_join = false;
+        return;
+    }
+    uint64_t pos = 0;
+    if (s.rec.stopped() || !s.scanner.join_offset(pos) || !s.ring.resident(pos)) {
+        return;
+    }
+    uint8_t buf[16384];
+    bool first = true;
+    while (pos < s.ring.write_pos()) {
+        const size_t n = s.ring.read_at(pos, buf, sizeof(buf));
+        if (n == 0 || !s.rec.write(buf, n, now)) {
+            break;
+        }
+        if (first) {
+            // only once the file holds the join point
+            first = false;
+            s.rec_wait_join = false;
+            s.last_anchor = pos;
+            s.had_anchor = true;
+            printf("[%d] video slot %d recording started\n", port2_, int(&s - slots_));
+        }
+        pos += n;
+    }
+}
+
 void VideoChild::tick(time_t now)
 {
     note_hls_mark();
@@ -2098,6 +2202,8 @@ void VideoChild::run(void)
             break;
         }
         const time_t evnow = time(nullptr);
+        // before the handlers, so data arriving now sees the latest state
+        update_armed_recording(evnow);
         mux_.events_fetched();
         for (int e = 0; e < nev; e++) {
             const int fd = events[e].data.fd;
@@ -2236,6 +2342,13 @@ void VideoChild::run(void)
 
 }  // namespace
 
+struct EntryLive *entry_live_alloc(void)
+{
+    void *m = mmap(nullptr, sizeof(EntryLive), PROT_READ | PROT_WRITE,
+                   MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    return m == MAP_FAILED ? nullptr : static_cast<EntryLive *>(m);
+}
+
 struct VideoHlsMark *video_hls_mark_alloc(void)
 {
     void *m = mmap(nullptr, sizeof(VideoHlsMark), PROT_READ | PROT_WRITE,
@@ -2243,8 +2356,9 @@ struct VideoHlsMark *video_hls_mark_alloc(void)
     return m == MAP_FAILED ? nullptr : static_cast<VideoHlsMark *>(m);
 }
 
-void video_child_main(int port2, int ready_fd, struct VideoHlsMark *mark)
+void video_child_main(int port2, int ready_fd, struct VideoHlsMark *mark,
+                      struct EntryLive *live)
 {
-    VideoChild child(port2, ready_fd, mark);
+    VideoChild child(port2, ready_fd, mark, live);
     child.run();
 }
