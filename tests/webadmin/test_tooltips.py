@@ -145,7 +145,7 @@ class TestTooltipsRender:
         login_as(client, BOB_PORT1, BOB_PASS)
         html = client.get('/admin/%d' % ALICE_PORT2).get_data(as_text=True)
         assert 'cannot share a port' in html       # SRT
-        assert 'timestamped .ts segments' in html  # record
+        assert 'records only while the' in html  # record
         assert 'ffplay tcp://' in html             # raw TCP viewers
         assert 'nowhere to put a credential' in html   # MAVLink publish
 

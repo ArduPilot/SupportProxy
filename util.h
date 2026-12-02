@@ -1,4 +1,6 @@
 double time_seconds(void);
+// for elapsed time: unaffected by clock steps
+double monotonic_seconds(void);
 int open_socket_in_udp(int port);
 int open_socket_in_tcp(int port);
 void set_tcp_options(int fd);

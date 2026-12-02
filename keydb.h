@@ -101,6 +101,9 @@
   refused; with none set there is nothing to judge it against.
  */
 #define VIDEO_SLOT_OPEN_PUB (1u << 4)
+// With VIDEO_SLOT_RECORD: record only while the vehicle's MAVLink session
+// reports it armed
+#define VIDEO_SLOT_REC_ARMED (1u << 5)
 
 // entry-wide bits, stored in the top byte
 #define VIDEO_OPT_SHIFT 24
