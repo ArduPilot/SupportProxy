@@ -266,3 +266,8 @@ form.day-delete { margin-top: 0.6em; }
 .video-share .share-result { margin-top: 0.5em; }
 .video-share .share-result[hidden] { display: none; }
 .video-share .share-url { max-width: 100%; box-sizing: border-box; }
+
+/* Admin edit page: the passphrase row's Show button and its result. */
+form.show-passphrase { display: inline; margin: 0; }
+form.show-passphrase button { padding: 0.1rem 0.6rem; font-size: 0.9rem; }
+input.shown-passphrase { font-family: monospace; min-width: 24em; }

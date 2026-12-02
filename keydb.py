@@ -8,6 +8,7 @@ import sys
 
 import conntdb_lib
 import keydb_lib
+import passdb_lib
 from keydb_lib import CLIError, FLAG_NAMES
 
 
@@ -49,6 +50,8 @@ def main():
               "to initialise the database" % args.keydb)
         return 1
 
+    # passphrases.tdb follows keys.tdb, so it is only updated after the commit
+    after_commit = None
     db.transaction_start()
     try:
         if args.action == "convert":
@@ -63,11 +66,13 @@ def main():
             _expect(args.args, 4, "keydb.py add PORT1 PORT2 NAME PASSPHRASE")
             ke = keydb_lib.add_entry(db, int(args.args[0]), int(args.args[1]),
                                      args.args[2], args.args[3])
+            after_commit = (passdb_lib.record, ke.port2, args.args[3])
             print("Added %s" % ke)
 
         elif args.action == "remove":
             _expect(args.args, 1, "keydb.py remove PORT2")
             ke = keydb_lib.remove_entry(db, int(args.args[0]))
+            after_commit = (passdb_lib.forget, ke.port2)
             print("Removed %s" % ke)
 
         elif args.action == "setname":
@@ -78,6 +83,7 @@ def main():
         elif args.action == "setpass":
             _expect(args.args, 2, "keydb.py setpass PORT2 PASSPHRASE")
             ke = keydb_lib.set_pass(db, int(args.args[0]), args.args[1])
+            after_commit = (passdb_lib.record, ke.port2, args.args[1])
             print("Set passphrase for %s" % ke)
 
         elif args.action == "setport1":
@@ -320,6 +326,12 @@ def main():
 
     db.transaction_prepare_commit()
     db.transaction_commit()
+    if after_commit:
+        try:
+            after_commit[0](args.keydb, *after_commit[1:])
+        except Exception as e:
+            # keys.tdb has committed, so report rather than fail
+            print("warning: passphrase db not updated: %s" % e)
     return 0
 
 

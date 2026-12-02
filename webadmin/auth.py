@@ -1,5 +1,7 @@
 """Login / logout / session helpers and role guard decorators."""
 import functools
+import hashlib
+import hmac
 import time
 from urllib.parse import urlparse
 
@@ -25,6 +27,41 @@ def current_owner():
     return session.get('owner')
 
 
+def key_fingerprint(ke):
+    """Ties a session to the entry's passphrase as well as its port2, so
+    a cookie from a deleted entry can't be reused when the port is given
+    to a new one, and a passphrase change ends other sessions. Keyed with
+    the app secret, since the session cookie is readable by its holder."""
+    secret = current_app.config['SECRET_KEY']
+    if isinstance(secret, str):
+        secret = secret.encode('utf-8')
+    return hmac.new(secret, b'session:' + bytes(ke.secret_key),
+                    hashlib.sha256).hexdigest()[:32]
+
+
+def session_matches(ke):
+    """True if the session was issued for ke's current passphrase."""
+    return (session.get('owner') == ke.port2
+            and hmac.compare_digest(session.get('key_fp', ''),
+                                    key_fingerprint(ke)))
+
+
+def bind_session(ke):
+    session['owner'] = ke.port2
+    session['is_admin'] = ke.is_admin()
+    session['key_fp'] = key_fingerprint(ke)
+
+
+def still_admin(db):
+    """Re-check the caller inside a route's own transaction, since
+    require_admin's check is a separate one that may be stale by now."""
+    port2 = current_owner()
+    if port2 is None:
+        return False
+    ke = keydb_lib.KeyEntry(port2)
+    return ke.fetch(db) and session_matches(ke) and ke.is_admin()
+
+
 def _refresh_role():
     """Re-fetch the session's entry from keys.tdb, drop the session if
     it's gone, and sync session['is_admin'] with the entry's current
@@ -40,7 +77,7 @@ def _refresh_role():
         return None
     with tdb_readonly() as db:
         ke = keydb_lib.KeyEntry(port2)
-        if not ke.fetch(db):
+        if not ke.fetch(db) or not session_matches(ke):
             session.clear()
             return None
         live_admin = ke.is_admin()
@@ -120,15 +157,11 @@ def login():
         with tdb_readonly() as db:
             ke = keydb_lib.find_by_port(db, port)
             ok = ke is not None and ke.passphrase_matches(passphrase)
-            # capture role before leaving the transaction
-            admin = ok and ke.is_admin()
-            port2 = ke.port2 if ke else None
         if ok:
             if not testing:
                 throttle.record_success(ip)
             session.clear()
-            session['owner'] = port2
-            session['is_admin'] = admin
+            bind_session(ke)
             next_url = request.args.get('next')
             if _is_safe_local_redirect(next_url):
                 return redirect(next_url)
