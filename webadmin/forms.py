@@ -92,6 +92,25 @@ def _log_access_field():
         coerce=int, default=keydb_lib.LOG_ACCESS_PRIVATE)
 
 
+RECORD_CHOICES = [('never', 'never'), ('armed', 'when armed'),
+                  ('always', 'always')]
+
+
+class _RecordField(SelectField):
+    """never / when armed / always. A form from before this was a
+    checkbox posts 'y', which means always."""
+
+    def process_formdata(self, valuelist):
+        super().process_formdata(valuelist)
+        if self.data == 'y':
+            self.data = 'always'
+
+
+def _record_field(slot):
+    return _RecordField('Slot %d: record to disk' % slot,
+                        choices=RECORD_CHOICES, default='never')
+
+
 class _VideoOwnerFields:
     """Video settings an owner may change, ports included."""
     video_enabled = BooleanField(
@@ -210,35 +229,35 @@ class _VideoOwnerFields:
         description='As above, for the fifth slot.',
         validators=[Optional(), Length(max=31)])
     video_srt_1 = BooleanField('Slot 1: UDP side speaks SRT (else MPEG-TS)')
-    video_record_1 = BooleanField('Slot 1: record to disk')
+    video_record_1 = _record_field(1)
     video_rawtcp_1 = BooleanField('Slot 1: allow raw-TCP viewers (no password)')
     video_sessok_1 = BooleanField(
         'Slot 1: publish with no password when the MAVLink session matches')
     video_openpub_1 = BooleanField(
         'Slot 1: publish with no password and no MAVLink session (open)')
     video_srt_2 = BooleanField('Slot 2: UDP side speaks SRT (else MPEG-TS)')
-    video_record_2 = BooleanField('Slot 2: record to disk')
+    video_record_2 = _record_field(2)
     video_rawtcp_2 = BooleanField('Slot 2: allow raw-TCP viewers (no password)')
     video_sessok_2 = BooleanField(
         'Slot 2: publish with no password when the MAVLink session matches')
     video_openpub_2 = BooleanField(
         'Slot 2: publish with no password and no MAVLink session (open)')
     video_srt_3 = BooleanField('Slot 3: UDP side speaks SRT (else MPEG-TS)')
-    video_record_3 = BooleanField('Slot 3: record to disk')
+    video_record_3 = _record_field(3)
     video_rawtcp_3 = BooleanField('Slot 3: allow raw-TCP viewers (no password)')
     video_sessok_3 = BooleanField(
         'Slot 3: publish with no password when the MAVLink session matches')
     video_openpub_3 = BooleanField(
         'Slot 3: publish with no password and no MAVLink session (open)')
     video_srt_4 = BooleanField('Slot 4: UDP side speaks SRT (else MPEG-TS)')
-    video_record_4 = BooleanField('Slot 4: record to disk')
+    video_record_4 = _record_field(4)
     video_rawtcp_4 = BooleanField('Slot 4: allow raw-TCP viewers (no password)')
     video_sessok_4 = BooleanField(
         'Slot 4: publish with no password when the MAVLink session matches')
     video_openpub_4 = BooleanField(
         'Slot 4: publish with no password and no MAVLink session (open)')
     video_srt_5 = BooleanField('Slot 5: UDP side speaks SRT (else MPEG-TS)')
-    video_record_5 = BooleanField('Slot 5: record to disk')
+    video_record_5 = _record_field(5)
     video_rawtcp_5 = BooleanField('Slot 5: allow raw-TCP viewers (no password)')
     video_sessok_5 = BooleanField(
         'Slot 5: publish with no password when the MAVLink session matches')

@@ -14,7 +14,6 @@ from .forms import OWNER_MAX_VIDEO_QUOTA_MB
 # Per-slot form field prefixes -> the bit they map to.
 _SLOT_FIELDS = (
     ('video_srt_%d', keydb_lib.VIDEO_SLOT_SRT),
-    ('video_record_%d', keydb_lib.VIDEO_SLOT_RECORD),
     ('video_rawtcp_%d', keydb_lib.VIDEO_SLOT_RAW_TCP),
     ('video_sessok_%d', keydb_lib.VIDEO_SLOT_SESSION_OK),
     ('video_openpub_%d', keydb_lib.VIDEO_SLOT_OPEN_PUB),
@@ -53,6 +52,7 @@ def populate(form, ke, db=None):
         for name_fmt, bit in _SLOT_FIELDS:
             getattr(form, name_fmt % (slot + 1)).data = bool(opts & bit)
         getattr(form, 'video_rtmp_%d' % (slot + 1)).data = ke.rtmp_path(slot)
+        getattr(form, 'video_record_%d' % (slot + 1)).data = _record_mode(opts)
 
     _populate_alloc(form, ke, db)
 
@@ -69,6 +69,23 @@ def fill_unsubmitted(form, ke, db):
         for i in range(keydb_lib.MAX_VIDEO_PORTS)]
     if not any(f.raw_data for f in alloc):
         _populate_alloc(form, ke, db)
+
+
+_REC_BITS = keydb_lib.VIDEO_SLOT_RECORD | keydb_lib.VIDEO_SLOT_REC_ARMED
+
+
+def _record_mode(opts):
+    if not opts & keydb_lib.VIDEO_SLOT_RECORD:
+        return 'never'
+    return 'armed' if opts & keydb_lib.VIDEO_SLOT_REC_ARMED else 'always'
+
+
+def _record_bits(value):
+    if value == 'armed':
+        return _REC_BITS
+    if value == 'always':
+        return keydb_lib.VIDEO_SLOT_RECORD
+    return 0
 
 
 def _recording(ke):
@@ -122,6 +139,8 @@ def apply(form, ke, db, admin=False):
                 slot_opts |= bit
             else:
                 slot_opts &= ~bit
+        slot_opts = (slot_opts & ~_REC_BITS) | _record_bits(
+            getattr(form, 'video_record_%d' % (slot + 1)).data)
         ke.set_slot_opts(slot, slot_opts)
         try:
             ke.set_rtmp_path(

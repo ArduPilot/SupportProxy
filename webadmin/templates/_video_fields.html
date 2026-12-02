@@ -39,13 +39,18 @@
         carry a publish password; plain MPEG-TS cannot.
       </span></span>
       {% set f = form['video_record_' ~ slot] %}
-      <span class="opt">{{ f(aria_describedby=f.id ~ '-tip') }}
-      <label for="{{ f.id }}">record</label>
+      <span class="opt"><label for="{{ f.id }}">record</label>
+      {{ f(aria_describedby=f.id ~ '-tip') }}
       <span class="tip" id="{{ f.id }}-tip" role="note">
         Write this slot's stream to logs/&lt;port2&gt;/&lt;date&gt;/ as
-        timestamped .ts segments, alongside the tlogs. Bounded by the
-        video disk budget and the log retention, never by the tlog
-        budget.
+        timestamped segments (.ts, or .mkv for a Matroska stream),
+        alongside the tlogs. "when armed" records only while the
+        vehicle's MAVLink heartbeat says it is armed, from a keyframe at
+        or just before arming (the next complete cluster for Matroska);
+        it keeps recording through a telemetry dropout until a disarm is
+        seen.
+        Bounded by the video disk budget and the log retention, never by
+        the tlog budget.
       </span></span>
       {% set f = form['video_rawtcp_' ~ slot] %}
       <span class="opt">{{ f(aria_describedby=f.id ~ '-tip') }}
