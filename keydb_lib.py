@@ -104,6 +104,8 @@ VIDEO_SLOT_SESSION_OK = 1 << 3
 # Admit a publisher that offers no credential with no check at all --
 # neither a MAVLink session nor a password. Off by default, per slot.
 VIDEO_SLOT_OPEN_PUB = 1 << 4
+# With VIDEO_SLOT_RECORD: record only while the vehicle reports armed.
+VIDEO_SLOT_REC_ARMED = 1 << 5
 
 VIDEO_SLOT_FLAG_NAMES = {
     "srt":     VIDEO_SLOT_SRT,
@@ -111,6 +113,7 @@ VIDEO_SLOT_FLAG_NAMES = {
     "raw_tcp": VIDEO_SLOT_RAW_TCP,
     "session_ok": VIDEO_SLOT_SESSION_OK,
     "open_publish": VIDEO_SLOT_OPEN_PUB,
+    "record_armed": VIDEO_SLOT_REC_ARMED,
 }
 
 VIDEO_OPT_SHIFT = 24
