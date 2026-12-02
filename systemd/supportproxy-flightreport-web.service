@@ -1,0 +1,29 @@
+[Unit]
+Description=SupportProxy flight report admin UI (gunicorn)
+Documentation=https://github.com/ArduPilot/SupportProxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=support
+Group=support
+WorkingDirectory=/home/support/proxy
+ExecStart=/home/support/SupportProxy/flightreport/start_web.sh
+Restart=always
+RestartSec=5s
+StandardOutput=append:/home/support/proxy/flightreport/web.log
+StandardError=inherit
+
+# Listens on loopback behind nginx. keys.tdb is read, never written.
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=read-only
+ReadWritePaths=/home/support/proxy/flightreport
+InaccessiblePaths=-/home/support/proxy/flightreport/ssh
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target
