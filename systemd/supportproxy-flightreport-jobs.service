@@ -1,0 +1,30 @@
+[Unit]
+Description=SupportProxy flight report splat jobs and report publishing
+Documentation=https://github.com/ArduPilot/SupportProxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=support
+Group=support
+WorkingDirectory=/home/support/proxy
+Environment=PYTHONPATH=/home/support/SupportProxy
+ExecStart=/usr/bin/python3 -m flightreport.jobs
+Restart=always
+RestartSec=5s
+StandardOutput=append:/home/support/proxy/flightreport/jobs.log
+StandardError=inherit
+
+# The only unit with the GPU servers' ssh key. It never reads a tlog and
+# cannot see the proxy's keys. Add the public report directory to
+# ReadWritePaths if it is outside the proxy directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=read-only
+ReadWritePaths=/home/support/proxy/flightreport
+InaccessiblePaths=-/home/support/proxy/keys.tdb
+
+[Install]
+WantedBy=multi-user.target

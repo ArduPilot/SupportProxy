@@ -688,6 +688,14 @@ All settings can be overridden via environment variables:
 | `WEBADMIN_BEHIND_PROXY` | unset | Set to `1` when fronted by Apache to honour `X-Forwarded-*` headers. |
 | `WEBADMIN_INSECURE_COOKIES` | unset | Set to `1` only for local HTTP dev; allows session cookie without `Secure` flag. |
 
+## Flight Reports
+
+`flightreport/` builds a public web page for a flight while it is flown:
+a map of the mission and track, the heat sources a thermal camera finds,
+and a 3D thermal model of each place the aircraft orbited. It works only
+from the tlog and thermal video the proxy records for an entry, and never
+connects to or sends MAVLink. See [flightreport/README.md](flightreport/README.md).
+
 ## Troubleshooting
 
 ### Common Issues

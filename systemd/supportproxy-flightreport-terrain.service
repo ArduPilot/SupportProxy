@@ -1,0 +1,28 @@
+[Unit]
+Description=SupportProxy flight report terrain tile fetcher
+Documentation=https://github.com/ArduPilot/SupportProxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=support
+Group=support
+WorkingDirectory=/home/support/proxy
+ExecStartPre=/usr/bin/mkdir -p /home/support/proxy/flightreport/terrain
+ExecStart=/usr/bin/python3 /home/support/SupportProxy/scripts/flightreport_terrain.py /home/support/proxy/flightreport/terrain
+Restart=always
+RestartSec=5s
+
+# Fetches terrain tiles for the monitor, which has no network. It can
+# write only inside the flight report directory and cannot see the
+# proxy's keys, logs or the job runner's ssh key.
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=read-only
+ReadWritePaths=/home/support/proxy/flightreport
+InaccessiblePaths=-/home/support/proxy/keys.tdb -/home/support/proxy/flightreport/ssh -/home/support/proxy/logs
+
+[Install]
+WantedBy=multi-user.target

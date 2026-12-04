@@ -1,0 +1,162 @@
+:root {
+  --ink: #1a202c;
+  --muted: #5a6475;
+  --line: #d9dee7;
+  --paper: #ffffff;
+  --wash: #f4f6f9;
+  --live: #c53030;
+  --done: #2f6f4f;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--ink);
+  background: var(--wash);
+}
+
+#report, main.index, main.admin {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+h1 { font-size: 1.5rem; margin: 0 0 4px; }
+h2 { font-size: 1.1rem; margin: 24px 0 8px; }
+
+.status { margin: 0 0 12px; color: var(--muted); }
+
+.badge {
+  display: inline-block;
+  padding: 1px 10px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #fff;
+  background: var(--done);
+}
+.badge.live { background: var(--live); }
+
+.map {
+  height: min(62vh, 640px);
+  min-height: 320px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #e8ecf1;
+}
+
+.leaflet-bar a.ruler { display: flex; align-items: center; justify-content: center; color: #222; }
+.leaflet-bar a.ruler.on { background: #1d5fb4; color: #fff; }
+.map .combined-source { stroke: #065666; fill: #25a6aa; }
+.map.measuring, .map.measuring .leaflet-interactive { cursor: crosshair; }
+.ruler-label {
+  background: rgba(16, 21, 29, 0.85); color: #fff; border: 0; box-shadow: none;
+  font-weight: 600; padding: 2px 6px;
+}
+.ruler-label::before { display: none; }
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 0.93rem;
+}
+th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; color: var(--muted); background: var(--wash); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+tr.click { cursor: pointer; }
+tr.click:hover td { background: #eef3fb; }
+td { font-variant-numeric: tabular-nums; }
+
+tr.has-images td { border-bottom: 0; }
+td.images { padding-top: 0; }
+td.images figure { display: inline-block; margin: 0 10px 4px 0; vertical-align: top; }
+td.images canvas { display: block; width: 200px; max-width: 42vw; height: auto; border-radius: 4px; cursor: zoom-in; background: #222; }
+div.palette { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin: 0 0 8px; font-size: 0.9rem; color: var(--muted); }
+div.palette select, div.palette input { font: inherit; padding: 2px 6px; }
+div.palette input { width: 5em; }
+.lightbox {
+  position: fixed; inset: 0; z-index: 2000;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(10, 14, 20, 0.88); cursor: zoom-out;
+}
+.lightbox figure { margin: 0; text-align: center; }
+.lightbox canvas { max-width: 96vw; max-height: 86vh; width: auto; height: auto; min-width: min(96vw, 960px); image-rendering: auto; border-radius: 4px; }
+.lightbox figcaption { color: #e6eaf0; margin-top: 8px; }
+.lightbox button.close {
+  position: absolute; top: 12px; right: 16px; padding: 6px 14px;
+  border: 1px solid #e6eaf0; border-radius: 4px; background: transparent; color: #e6eaf0;
+  font: inherit; cursor: pointer;
+}
+td.images figcaption { font-size: 0.8rem; color: var(--muted); }
+.lightbox button.step {
+  position: absolute; top: 50%; transform: translateY(-50%); width: 48px; height: 72px;
+  border: 0; border-radius: 4px; background: rgba(10, 14, 20, 0.6); color: #e6eaf0;
+  font: inherit; font-size: 2.4rem; line-height: 1; cursor: pointer;
+}
+.lightbox button.prev { left: 8px; }
+.lightbox button.next { right: 8px; }
+.popup a.model-link {
+  display: inline-block; margin-top: 6px; padding: 4px 10px; border-radius: 4px;
+  background: #1d5fb4; color: white; text-decoration: none;
+}
+.popup figure.thumb { margin: 6px 0 0; }
+.popup figure.thumb canvas { display: block; width: 140px; aspect-ratio: 5 / 4; height: auto; border-radius: 4px; cursor: zoom-in; background: #222; }
+.popup figure.thumb figcaption { font-size: 0.8rem; color: var(--muted); }
+
+section { overflow-x: auto; }
+.none { color: var(--muted); }
+.foot { margin: 24px 0 8px; font-size: 0.85rem; color: var(--muted); }
+.popup div:first-child { font-weight: 600; }
+
+a { color: #1d5fb4; }
+
+main.index ul { list-style: none; padding: 0; }
+main.index li {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin: 8px 0;
+}
+main.index li span { color: var(--muted); margin-left: 8px; font-size: 0.9rem; }
+
+/* admin pages */
+main.admin form.inline { display: inline; }
+main.admin .panel {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px 14px;
+  margin: 12px 0;
+}
+main.admin label { display: block; margin: 8px 0 2px; font-weight: 600; font-size: 0.9rem; }
+main.admin input[type=text], main.admin input[type=number], main.admin input[type=password],
+main.admin select { padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; font: inherit; }
+main.admin button {
+  padding: 6px 14px;
+  border: 1px solid #1d5fb4;
+  border-radius: 4px;
+  background: #1d5fb4;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+main.admin button.plain { background: var(--paper); color: #1d5fb4; }
+main.admin button.danger { background: var(--live); border-color: var(--live); }
+main.admin .flash { padding: 8px 12px; border-radius: 4px; background: #fff5d6; border: 1px solid #e8d48a; margin: 8px 0; }
+main.admin .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 4px 16px; margin: 0; }
+main.admin .facts div { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dotted var(--line); padding: 2px 0; }
+main.admin .facts dt { color: var(--muted); }
+main.admin .facts dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
+main.admin pre.log { max-height: 220px; overflow: auto; background: #10151d; color: #d7dde8; padding: 8px; border-radius: 4px; font-size: 0.8rem; }
+main.admin nav { display: flex; gap: 16px; align-items: baseline; margin-bottom: 8px; }
+main.admin nav .who { margin-left: auto; color: var(--muted); }
+main.admin .warn { color: var(--live); }
+main.admin .popup-act { margin-top: 6px; }
+main.admin tr.removed td { color: var(--muted); text-decoration: line-through; }
+main.admin tr.removed td:last-child, main.admin tr.removed td:nth-last-child(2) { text-decoration: none; }

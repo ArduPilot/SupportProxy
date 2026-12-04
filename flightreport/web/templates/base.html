@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ site_title }}{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('report_static', filename='vendor/leaflet/leaflet.css') }}">
+<link rel="stylesheet" href="{{ url_for('report_static', filename='report.css') }}">
+</head>
+<body {% block bodyattrs %}{% endblock %}>
+<main class="admin">
+<nav>
+  <strong><a href="{{ url_for('index') }}">{{ site_title }}</a></strong>
+  {% if public_url %}<a href="{{ public_url }}/" target="_blank" rel="noopener">Public reports</a>{% endif %}
+  {% if user %}
+  <span class="who">{{ user.name }}{% if user.is_admin() %} (admin){% endif %}</span>
+  <form class="inline" method="post" action="{{ url_for('logout') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="plain">Log out</button>
+  </form>
+  {% endif %}
+</nav>
+{% for message in get_flashed_messages() %}<div class="flash">{{ message }}</div>{% endfor %}
+{% block content %}{% endblock %}
+</main>
+{% block scripts %}{% endblock %}
+</body>
+</html>

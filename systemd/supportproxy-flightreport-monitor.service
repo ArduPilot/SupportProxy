@@ -1,0 +1,31 @@
+[Unit]
+Description=SupportProxy flight report monitors (read recorded tlogs and video)
+Documentation=https://github.com/ArduPilot/SupportProxy
+After=supportproxy.service
+
+[Service]
+Type=simple
+User=support
+Group=support
+WorkingDirectory=/home/support/proxy
+Environment=PYTHONPATH=/home/support/SupportProxy
+ExecStart=/usr/bin/python3 -m flightreport.supervisor
+Restart=always
+RestartSec=5s
+StandardOutput=append:/home/support/proxy/flightreport/monitor.log
+StandardError=inherit
+
+# This unit reads files only. It gets no network at all, so nothing in
+# it can reach a MAVLink port, and it cannot see the proxy's keys or the
+# job runner's ssh key.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=read-only
+ReadWritePaths=/home/support/proxy/flightreport
+InaccessiblePaths=-/home/support/proxy/keys.tdb -/home/support/proxy/flightreport/ssh
+
+[Install]
+WantedBy=multi-user.target

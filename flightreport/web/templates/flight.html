@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{{ flight.title }}{% endblock %}
+{% block bodyattrs %}data-report="{{ url_for('flight_data', flight_id=flight.id) }}" data-csrf="{{ csrf_token() }}" data-base="{{ url_for('flight', flight_id=flight.id) }}"{% endblock %}
+{% block content %}
+<div id="report"></div>
+
+<div class="panel">
+<h2>Monitoring</h2>
+<dl class="facts" id="facts"></dl>
+<p id="notes" class="warn"></p>
+<p>
+{% if flight.status == 'monitoring' %}
+<form class="inline" method="post" action="{{ url_for('stop', flight_id=flight.id) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button class="danger">Stop monitoring</button>
+</form>
+{% else %}
+Monitoring has {{ 'ended' if flight.status == 'ended' else 'been asked to stop' }}.
+{% endif %}
+{% if live_viewer %}<a href="{{ live_viewer }}" target="_blank" rel="noopener">Live video</a>{% endif %}
+{% if logs_url %}<a href="{{ logs_url }}" target="_blank" rel="noopener">Recorded logs and video</a>{% endif %}
+{% if flight.published and public_url %}<a href="{{ public_url }}/{{ flight.id }}/" target="_blank" rel="noopener">Public page</a>{% endif %}
+</p>
+</div>
+
+<div class="panel">
+<h2>Heat sources in the report</h2>
+<p>Remove a false one here and it is dropped from the map and from the public page.</p>
+<div id="sources-admin"></div>
+</div>
+
+<div class="panel">
+<h2>Orbits and splat jobs</h2>
+<div id="orbits-admin"></div>
+</div>
+
+<div class="panel">
+<h2>Settings</h2>
+<form method="post" action="{{ url_for('settings', flight_id=flight.id) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label for="threshold_c">Hotspot threshold, &deg;C (applies to the whole flight)</label>
+  <input id="threshold_c" name="threshold_c" type="number" min="0" max="2000" step="1" value="{{ flight.settings.threshold_c|int }}">
+  <label for="combine_radius_m">Combine heat sources within this many metres (empty or 0 for off)</label>
+  <input id="combine_radius_m" name="combine_radius_m" type="number" min="0" max="500" step="any" value="{{ flight.settings.combine_radius_m or '' }}">
+  <label for="orbit_modes">Orbit flight modes</label>
+  <input id="orbit_modes" name="orbit_modes" type="text" value="{{ flight.settings.orbit_modes|join(' ') }}">
+  <label for="orbit_min_s">Shortest orbit, seconds</label>
+  <input id="orbit_min_s" name="orbit_min_s" type="number" min="10" max="3600" value="{{ flight.settings.orbit_min_s|int }}">
+  <label><input type="checkbox" name="auto_splat" value="1" {% if flight.settings.auto_splat %}checked{% endif %}> Make a splat automatically after each orbit</label>
+  <label><input type="checkbox" name="published" value="1" {% if flight.published %}checked{% endif %}> Publish the report (unticking removes the public page; its models and video are kept for when it is published again)</label>
+  <input type="hidden" name="video_choice" value="1">
+  <label><input type="checkbox" name="publish_video" value="1" {% if flight.settings.publish_video %}checked{% endif %}> Include the video recorded while the vehicle was armed (unticking deletes the report's copy)</label>
+  <p><button>Save</button></p>
+</form>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('report_static', filename='vendor/leaflet/leaflet.js') }}"></script>
+<script src="{{ url_for('report_static', filename='report.js') }}"></script>
+<script src="{{ url_for('static', filename='admin.js') }}"></script>
+{% endblock %}
