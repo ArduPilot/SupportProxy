@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Flights</h1>
+{% if flights %}
+<table>
+<thead><tr><th>Flight</th><th>Entry</th><th>Started</th><th>State</th><th>Splats</th><th></th></tr></thead>
+<tbody>
+{% for f in flights %}
+<tr>
+  <td><a href="{{ url_for('flight', flight_id=f.id) }}">{{ f.title }}</a></td>
+  <td>{{ f.entry_name }}</td>
+  <td>{{ f.started }}</td>
+  <td>{{ f.state }}</td>
+  <td>{{ f.jobs }}</td>
+  <td>{% if f.published and public_url %}<a href="{{ public_url }}/{{ f.id }}/" target="_blank" rel="noopener">Public page</a>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p class="none">No flights yet.</p>
+{% endif %}
+
+<div class="panel">
+<h2>Start a flight report</h2>
+<form method="post" action="{{ url_for('start') }}" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label for="port2">Camera entry (telemetry log and thermal video)</label>
+  <select id="port2" name="port2" required>
+  {% for e in entries %}
+    <option value="{{ e.port2 }}" {% if e.missing %}disabled{% endif %}>{{ e.name }} ({{ e.port1 }}/{{ e.port2 }}){% if e.missing %}: {{ e.missing|join(', ') }}{% endif %}</option>
+  {% endfor %}
+  </select>
+  <label for="title">Title</label>
+  <input id="title" name="title" type="text" maxlength="100" size="40" placeholder="e.g. Namadgi patrol 2">
+  <label for="threshold_c">Hotspot threshold, &deg;C (0 for camera detections only)</label>
+  <input id="threshold_c" name="threshold_c" type="number" min="0" max="2000" step="1" value="{{ defaults.threshold_c|int }}">
+  <label for="waypoints">Mission waypoint file (optional)</label>
+  <input id="waypoints" name="waypoints" type="file">
+  {% if user.is_admin() %}
+  <label for="vehicle_port2">Or read the mission from this entry's telemetry log</label>
+  <select id="vehicle_port2" name="vehicle_port2">
+    <option value="">None</option>
+    {% for e in all_entries %}<option value="{{ e.port2 }}">{{ e.name }} ({{ e.port1 }}/{{ e.port2 }})</option>{% endfor %}
+  </select>
+  {% endif %}
+  <label><input type="checkbox" name="from_start" value="1"> Include telemetry from the last 24 hours</label>
+  <label><input type="checkbox" name="auto_splat" value="1" checked> Make a splat automatically after each orbit</label>
+  <label><input type="checkbox" name="published" value="1" checked> Publish the report</label>
+  <input type="hidden" name="video_choice" value="1">
+  <label><input type="checkbox" name="publish_video" value="1" checked> Include the video recorded while the vehicle is armed</label>
+  <p>A published report can be read by anyone with its address. It shows the
+  flight track, the mission, the heat sources found, and for each orbit the 3D
+  thermal model and the thermal video of that orbit. With the video included
+  it also offers everything each video stream recorded while the vehicle was
+  armed. It does not include the telemetry log.</p>
+  <p><button>Start</button></p>
+</form>
+</div>
+
+{% if hosts %}
+<div class="panel">
+<h2>GPU servers</h2>
+<table>
+<thead><tr><th>Server</th><th>State</th><th>Free slots</th><th>Free disk</th><th>Checked</th></tr></thead>
+<tbody>
+{% for h in hosts %}
+<tr><td>{{ h.name }}</td><td>{{ h.state }}</td><td>{{ h.slots }}</td><td>{{ h.disk }}</td><td>{{ h.checked }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endif %}
+{% endblock %}
