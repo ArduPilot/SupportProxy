@@ -42,7 +42,7 @@ source venv/bin/activate
 echo "Installing Python dependencies..."
 pip install --upgrade pip
 git submodule update --init --recursive
-pip install pytest pytest-xdist wsproto Flask Flask-WTF
+pip install pytest pytest-xdist wsproto Flask Flask-WTF numpy
 pip install ./modules/mavlink/pymavlink
 
 echo "Verifying tdb module accessibility..."

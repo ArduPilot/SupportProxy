@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel">
+<h1>Log in</h1>
+<p>Use the port number and passphrase of your SupportProxy entry.</p>
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label for="port">Port</label>
+  <input id="port" name="port" type="number" min="1" max="65535" required autofocus>
+  <label for="passphrase">Passphrase</label>
+  <input id="passphrase" name="passphrase" type="password" required>
+  <p><button>Log in</button></p>
+</form>
+</div>
+{% endblock %}
