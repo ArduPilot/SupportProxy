@@ -72,13 +72,19 @@
   {% endwith %}
   {% block content %}{% endblock %}
 </main>
-{% if config.GIT_VERSION %}
 <footer class="version">
+  <label hidden>Time zone
+    <select id="time-zone" autocomplete="off">
+      <option value="">Browser local</option>
+      <option value="UTC">UTC</option>
+    </select>
+  </label>
+  {% if config.GIT_VERSION %}
   build
   <a href="{{ config.GITHUB_REPO_URL }}/commit/{{ config.GIT_VERSION }}"
      target="_blank" rel="noopener">{{ config.GIT_VERSION }}</a>
+  {% endif %}
 </footer>
-{% endif %}
 <script src="{{ static_v('password-toggle.js') }}" defer></script>
 <script src="{{ static_v('admin-add.js') }}" defer></script>
 <script src="{{ static_v('localtime.js') }}" defer></script>

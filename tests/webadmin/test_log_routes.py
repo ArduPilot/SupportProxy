@@ -778,6 +778,9 @@ class TestSortableColumns:
                     % (rank, name, typ, size, size, mtime))
             assert want in body, want
         assert 'table-sort.js' in body
+        assert '>2023-11-14 22:13:20</time>' in body  # UTC without JavaScript
+        assert '<label hidden>Time zone' in body
+        assert '<select id="time-zone" autocomplete="off">' in body
 
     def test_owner_page(self, client, logs_dir):
         self._check(self._page(client, logs_dir, '/me/logs/2026-05-10/',
@@ -807,10 +810,11 @@ class TestSortableColumns:
 
 
 @pytest.mark.skipif(shutil.which('node') is None, reason='needs node')
-def test_table_sort_script():
+@pytest.mark.parametrize('script', ['table_sort', 'localtime'])
+def test_log_script(script):
     here = os.path.dirname(os.path.abspath(__file__))
     r = subprocess.run(['node', os.path.join(here, os.pardir, 'js',
-                                             'table_sort_test.cjs')],
+                                             script + '_test.cjs')],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert 'table sort tests passed' in r.stdout, r.stdout + r.stderr
+    assert script.replace('_', ' ') + ' tests passed' in r.stdout, r.stdout + r.stderr

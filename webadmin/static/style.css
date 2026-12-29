@@ -71,6 +71,14 @@ footer.version {
     text-align: right;
     font-family: monospace;
 }
+footer.version:has(> label[hidden]:only-child) { display: none; }
+footer.version label:not([hidden]) {
+    display: block;
+    color: #444;
+    font-family: system-ui, sans-serif;
+    margin-bottom: 0.4rem;
+}
+footer.version select { max-width: 100%; }
 footer.version a { color: #888; text-decoration: none; }
 footer.version a:hover { text-decoration: underline; }
 
